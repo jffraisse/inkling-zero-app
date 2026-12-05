@@ -1,0 +1,31 @@
+# TESTS — inkling-zero-app
+
+| Date | Commande | Résultat | Note |
+| --- | --- | --- | --- |
+| 2026-12-01 | scaffold + `vendor/llm.asm` | **PASS** | P0 |
+| 2026-12-01 | `make fixture` / `layer-fs` / `decode` | **PASS** | bind + layer0 + ASCII |
+| 2026-12-01 | `./host/run-qemu.sh --smoke` | **PASS** | PACK LAYER GUEST |
+| 2026-12-01 | `make visits48` | **PASS** | 48 visites + sconv/sink/rel + embed Q8 |
+| 2026-12-01 | `make draft` | **PASS** | propose/verify préfixe |
+| 2026-12-01 | `./host/run-qemu.sh --sq15 --smoke` | **PASS** | NVDIMM **14 Go** aligné ; `pack_bytes≈14G` |
+| 2026-12-01 | `make qemu` + prompt Three.js | **PASS** | `PERF tag=threejs` prompt_bytes=2294 · prefill≈1.48 s (~1555 tok/s synth) · gen≈0.03 s (~1675 tok/s) |
+| 2026-12-01 | shmup freestanding VGA | **PASS** | `ink_shmup.c` · smoke `GAME SHMUP PASS` · play `make play` → noVNC `:6082` + `g` |
+| 2026-12-01 | profil `inkling-zero` | **DOC** | bifurcation guest/hôte · `configs-5080/profiles/inkling-zero.env` · **RETAINED=no** |
+| 2026-12-01 | `inkling-zero` + prompt Three.js | **PASS** | `--sq15 --smoke` · `PERF tag=threejs` 2294 B → 48 tok · prefill≈1.41 s (~1630 tok/s) · gen≈0.029 s (~1662 tok/s) · out synth · `INKZ fixture open FAIL` (decode sans layer0) · log `build/qemu-smoke.log` |
+| 2026-12-01 | `make gateway` (bifurcation) | **PASS** | guest markers `BEGIN ARTIFACT` + PERF threejs · hôte `testThree-shmup2` **PASS_MIN** (warn=0) · `build/gateway-threejs-last.md` |
+| 2026-12-01 | SQ-15 + sidecar INKZ | **PASS** | dual NVDIMM fixture@`0x100000000` + pack@`0x103a00000` · `INKZ fixture OK n=17` · `PACK LAYER GUEST PASS` · gateway apply → `testThree-shmup2/.inkling-zero/` |
+| 2026-12-01 | `make gateway-play` Three.js | **PASS** | guest reason Docker → disque `public/inkling-zero/` → Vite `:5174` canvas (pas noVNC) · HUD PERF guest |
+| 2026-12-02 | decode **pack** SQ-15 freestanding | **PASS** | `ink_decode_pack_ex` (embed+forward_48+unembed) · guest `DECODE PACK PASS` · host `make decode-pack` · **pas** Strata/:8080 / OC |
+| 2026-12-02 | BPE tok + full vocab unembed | **PASS** | `make tok-export` · `decode-pack-tok` · prompt_ids=694 · gen=4 → `!!##` (detok OK ; qualité limitée sans QKV/KV) · projet hôte `testThree-shmup-zero` + Vite `:5175` |
+| 2026-12-02 | Controllers QKV + aq offset-1 + bank `[v12]` | **PASS** | packing msgs HF ; QKV aide MoE ; `INK_CTRL_MLP` **NO-GO** (toxique) |
+| 2026-12-02 | MoE SF4 FWHT + denom 4032 | **PASS*** | host `/tmp/ablate2` : probe2140 @1/@8/@32/@135 = 14.1/10.0/15.3/**18.6** ; @32/@135 ≥ `INK_SKIP_MOE` ; top-1 ≠ 2140 |
+| 2026-12-02 | Ablation SF4 denom sweep | **DOC** | 2688/4032/4800/5376 — défaut **4032** ; voir `docs/FORWARD-PARITY.md` |
+| 2026-12-02 | `INK_SKIP_MOE` + skip sconv/ctrl @1 | **NOTE** | probe2140≈20.4 best=82 — plafond attn hors MoE |
+| 2026-12-02 | Prefill compact @135 denom 4032 | **PASS*** | full 18.6 > SKIP_MOE 16.2 > SKIP_SF4 15.4 ; best=`220` |
+
+\* Preuve host bind pack (pas encore re-smoke QEMU guest avec ces défauts).
+
+Prompt : compact Three.js → `fixtures/tokenizer/prompt_threejs.ids` / `boot/prompt_threejs.h`  
+Logs : `build/qemu-smoke.log` (`PERF` guest + `PERF_HOST` host) · ablate host stdout
+
+Preuve : [`PROOF.md`](PROOF.md) · parité forward [`docs/FORWARD-PARITY.md`](docs/FORWARD-PARITY.md) · spike [`../inkling-abi-spike/`](../inkling-abi-spike/) · [`../CHANTIERS.md`](../CHANTIERS.md).

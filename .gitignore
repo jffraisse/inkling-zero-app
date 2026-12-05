@@ -1,0 +1,37 @@
+# Local env / tooling
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.Python
+.DS_Store
+*.swp
+*~
+
+# Build products
+build/
+*.o
+*.a
+*.so
+*.elf
+*.bin.o
+
+# Model / NVDIMM weights (too large for GitHub)
+nvdimm/
+*.strata
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Editor / IDE
+.idea/
+.vscode/
+*.code-workspace
+
+# Built guest images
+os/*.elf
+os/*.elf64
+*.elf
+*.elf64
