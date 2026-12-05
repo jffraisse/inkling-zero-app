@@ -379,10 +379,35 @@ Dumps FS `INK_DUMP_ATTN_ALL` @ pos=134 : `v_pre` (post-`Wv`) → `v_mids` (post 
 - `INK_SKIP_V_RMS` @8 : 2140 ≈ neutre ; 220 monte (gap pire) — **ne pas lander**.
 - Suite : corriger **in_v** (aq / value-norm) puis revoir v_sconv ; dumps `*_inv.f32` / `*_v_pre.f32` via `INK_DUMP_ATTN_ALL`.
 
+## Ablations in_v / aq (2026-12-05)
+
+Flags nouveaux : `INK_SKIP_V_INORM`, `INK_V_USE_QN`, `INK_SKIP_CTRL_V`, `INK_V_FROM_X` (+ `INK_MIX_RAW_AQ` déjà là).
+
+| tag | @8 SKIP 2140 | @8 full 2140 | gap full | Verdict |
+| --- | ---: | ---: | ---: | --- |
+| base | 12.5 | **10.0** | 15.5 | — |
+| skip_vinorm | 10.6 | 2.8 | 18.6 | NO-GO |
+| v_use_qn | 11.9 | 3.5 | 15.6 | NO-GO |
+| skip_ctrl_v | 13.8 | 8.3 | 13.5 | false-friend SKIP |
+| v_from_x | 10.8 | 7.2 | **10.7** | 2140↓ |
+| **mix_raw_aq** | 13.9 | **13.1** | **13.8** | voir multi-n |
+
+`INK_MIX_RAW_AQ` multi-n full (sauf @135 SKIP) :
+
+| n | base 2140 | mix_raw 2140 | gap base→mix |
+| ---: | ---: | ---: | --- |
+| 1 | 14.1 | **16.1** | 14.2→**9.9** |
+| 8 | 10.0 | **13.1** | 15.5→**13.8** |
+| 32 | **15.3** | 7.9 | pire @32 |
+| 135 SKIP | 16.2 | 18.4 | gap 7.3→8.3 |
+
+→ **Ne pas lander `INK_MIX_RAW_AQ`** : false-friend court / mid cassé @32.  
+V_pre corr sous mix_raw (SKIP @135) : pas un flip structurel vs base — le gain logits ≠ alignement V.
+
 ## Ouvert
 
 1. Top-1 **2140** @135 — gap ~8.3 softcap vs 220 ; plafond ~22.5@135. Hors SF4/unembed/expert-kernel.
-2. **in_v / Wv** (V_pre déjà mal aligné) — priorité sur dyn-sconv modes.
+2. **in_v / Wv** toujours ouvert — ablations aq/norm/ctrl V ci-dessus NO-GO ou false-friends.
 3. v_sconv : dégrade corr V post-gemv ; ne pas retoucher sans in_v OK.
 4. Gap @8 full→SKIP_MOE ; @55 MoE blesse mid-prompt.
 5. MLP controller après top-1.

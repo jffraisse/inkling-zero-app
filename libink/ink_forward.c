@@ -1110,8 +1110,13 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
                         sn_scratch, raw_aq);
         attn_res_mix_ex(bank, n_bank, x, aq + (size_t)pk * INK_HIDDEN, in_k,
                         sn_scratch, raw_aq);
-        attn_res_mix_ex(bank, n_bank, x, aq + (size_t)pv * INK_HIDDEN, in_v,
-                        sn_scratch, raw_aq);
+#ifndef INK_FREESTANDING
+        if (getenv("INK_V_FROM_X"))
+          memcpy(in_v, x, (size_t)INK_HIDDEN * sizeof(float));
+        else
+#endif
+          attn_res_mix_ex(bank, n_bank, x, aq + (size_t)pv * INK_HIDDEN, in_v,
+                          sn_scratch, raw_aq);
       }
 #ifndef INK_FREESTANDING
       if (getenv("INK_AQ3_SHARE")) {
@@ -1253,7 +1258,11 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
         if (cdn && cg && cf)
           loop_control(in_k, msg_k, cdn, cg, cf, in_k, g64, cat, rn_a, rn_b);
       }
-      if (do_v) {
+      if (do_v
+#ifndef INK_FREESTANDING
+          && !getenv("INK_SKIP_CTRL_V")
+#endif
+      ) {
         fmt_layer_tensor(name, sizeof(name), layer, "controllers.v.down_weight");
         cdn = (const float *)trunk_blob(pack, manifest_json, man_n, name, &n);
         fmt_layer_tensor(name, sizeof(name), layer, "controllers.v.gain_weight");
@@ -1283,6 +1292,15 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
         ink_rmsnorm(in_k, kn, INK_HIDDEN, 1e-6f, tmp);
         memcpy(in_k, tmp, (size_t)INK_HIDDEN * sizeof(float));
       }
+#ifndef INK_FREESTANDING
+      if (getenv("INK_SKIP_V_INORM")) {
+        /* leave in_v un-normalized (ablation). */
+      } else if (getenv("INK_V_USE_QN") && qn &&
+                 qn_n >= (size_t)INK_HIDDEN * sizeof(float)) {
+        ink_rmsnorm(in_v, qn, INK_HIDDEN, 1e-6f, tmp);
+        memcpy(in_v, tmp, (size_t)INK_HIDDEN * sizeof(float));
+      } else
+#endif
       if (vn && vn_n >= (size_t)INK_HIDDEN * sizeof(float)) {
         ink_rmsnorm(in_v, vn, INK_HIDDEN, 1e-6f, tmp);
         memcpy(in_v, tmp, (size_t)INK_HIDDEN * sizeof(float));
