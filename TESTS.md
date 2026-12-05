@@ -25,7 +25,11 @@
 
 \* Preuve host bind pack (pas encore re-smoke QEMU guest avec ces défauts).
 
+| 2026-12-05 | `INK_STRICT` + `make validate` | **PASS** | smoke n=1 SKIP_MOE ; `match_ref=PENDING` (strata_top1 vide) · `docs/VALIDATE.md` |
+| 2026-12-05 | gateway verdicts / `gateway-prove` | **DOC** | plus de `\|\| true` silencieux ; cube = `artifact_runs=FAIL` |
+| 2026-12-05 | `make ablate-modes` | **HARNESS** | hf/lag0/llama/old sur `fixtures/refs` |
+
 Prompt : compact Three.js → `fixtures/tokenizer/prompt_threejs.ids` / `boot/prompt_threejs.h`  
 Logs : `build/qemu-smoke.log` (`PERF` guest + `PERF_HOST` host) · ablate host stdout
 
-Preuve : [`PROOF.md`](PROOF.md) · parité forward [`docs/FORWARD-PARITY.md`](docs/FORWARD-PARITY.md) · spike [`../inkling-abi-spike/`](../inkling-abi-spike/) · [`../CHANTIERS.md`](../CHANTIERS.md).
+Preuve : [`PROOF.md`](PROOF.md) · validation [`docs/VALIDATE.md`](docs/VALIDATE.md) · parité [`docs/FORWARD-PARITY.md`](docs/FORWARD-PARITY.md) · spike [`../inkling-abi-spike/`](../inkling-abi-spike/).

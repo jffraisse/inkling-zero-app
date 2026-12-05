@@ -52,7 +52,7 @@ GUEST_LIB := \
 	libink/ink_shmup.c \
 	libink/ink_mem.c
 
-.PHONY: all fixture layer-fs decode visits48 draft parity-s6 decode-pack decode-pack-tok tok-export elf qemu play gateway gateway-play test clean p0
+.PHONY: all fixture layer-fs decode visits48 draft parity-s6 decode-pack decode-pack-tok tok-export elf qemu play gateway gateway-play gateway-prove test validate validate-full ablate ablate-modes clean p0
 
 all: fixture layer-fs decode visits48 draft parity-s6 elf
 
@@ -172,8 +172,30 @@ gateway: elf
 gateway-play: elf
 	./host/gateway-play.sh
 
+# Preuve stricte : guest obligatoire, pas de cube / pas de fallback hôte
+gateway-prove: elf
+	GATEWAY_PROOF=1 ./host/gateway-play.sh
+
+build/ablate_host: tests/ablate_host.c $(HOST_LIB) include/*.h
+	mkdir -p build
+	$(CC) $(HOST_CFLAGS) -o $@ tests/ablate_host.c $(HOST_LIB) -lm
+
+ablate: build/ablate_host
+	./build/ablate_host --n=8 --ids=fixtures/refs/prompt_n8.ids
+
+# Dyn-sconv modes on refs (SKIP_MOE). FULL_MOE=1 for real multi-n.
+ablate-modes: build/ablate_host
+	./host/ablate-modes.sh
+
+# Banc validation (Alex) : decode_ok + match_ref si strata_top1 rempli
+validate: build/ablate_host
+	./host/validate.sh
+
+validate-full: build/ablate_host
+	VALIDATE_MODE=full ./host/validate.sh
+
 test: layer-fs decode
-	@echo "host tests PASS"
+	@echo "host tests PASS (fixture synth — SQ-15: make validate)"
 
 clean:
 	rm -rf build os/inkling-zero.elf

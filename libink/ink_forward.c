@@ -1889,6 +1889,18 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
       }
 #endif
     }
+#ifndef INK_FREESTANDING
+    else if (getenv("INK_STRICT")) {
+      /* Validation: first mandatory MoE miss aborts with named visit. */
+      fprintf(stderr,
+              "INK_STRICT MoE FAIL visit=%d layer=%d pass=%d "
+              "(moe_ok_so_far=%d)\n",
+              visit, layer, pass, st->moe_layers_run);
+      st->ok = 0;
+      arena->used = mark0;
+      return -11;
+    }
+#endif
 
     /* Next-pass msg bank: llama/HF skip prelude + first core block → [v12]
      * only (+ pass output as mix cur). INK_CTRL_BANK2 restores [v6,v12]. */
@@ -1973,7 +1985,24 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
   for (i = 0; i < INK_HIDDEN; i++)
     l2 += (double)x_out[i] * (double)x_out[i];
   st->l2_out = l2;
-  st->ok = (st->visits_ok == INK_LAYER_VISITS && st->moe_layers_run > 0) ? 1 : 0;
+#ifndef INK_FREESTANDING
+  /* INK_STRICT: every completed visit must have run MoE (or SKIP_MOE stand-in).
+   * Default stays soft (moe_layers_run > 0) for partial ablations. */
+  if (getenv("INK_STRICT")) {
+    st->ok = (st->visits_ok == INK_LAYER_VISITS &&
+              st->moe_layers_run == INK_LAYER_VISITS)
+                 ? 1
+                 : 0;
+    if (!st->ok)
+      fprintf(stderr,
+              "INK_STRICT forward incomplete visits_ok=%d moe_layers_run=%d "
+              "(need %d/%d)\n",
+              st->visits_ok, st->moe_layers_run, INK_LAYER_VISITS,
+              INK_LAYER_VISITS);
+  } else
+#endif
+    st->ok =
+        (st->visits_ok == INK_LAYER_VISITS && st->moe_layers_run > 0) ? 1 : 0;
   arena->used = mark0;
   return st->ok ? 0 : -10;
 }

@@ -347,7 +347,8 @@ Dyn sconv modes @135 SKIP (corr vs Strata + ranking) :
 
 1. Top-1 **2140** @135 — gap ~8.3 softcap vs 220 ; plafond ~22.5@135. Hors SF4/unembed/expert-kernel.
 2. **`in_q` L17** (et amont) vs Strata — Q/sink/attn_out corr≈0 ; experts MoE OK une fois `xn` bon.
-3. Dyn sconv : défaut old OK.
+3. Dyn sconv : défaut old OK ; land `hf`/`lag0` via `make ablate-modes` / `FULL_MOE=1` (harnais `fixtures/refs/`).
 4. Gap @8 full→SKIP_MOE ; @55 MoE blesse mid-prompt.
 5. MLP controller après top-1.
 6. Smoke guest QEMU FWHT-SF4 + 4032.
+7. Remplir `fixtures/refs/expected.json` `strata_top1` (+ tenseurs V) — voir [`VALIDATE.md`](VALIDATE.md).

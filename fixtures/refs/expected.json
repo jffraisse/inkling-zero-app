@@ -1,0 +1,60 @@
+{
+  "pack": "nvdimm/sq15-aligned.strata",
+  "pack_note": "non versionn\u00e9 \u2014 empreinte optionnelle ci-dessous",
+  "pack_sha256": null,
+  "prompts": [
+    {
+      "id": "n1",
+      "ids": "prompt_n1.ids",
+      "n_prefill": 1,
+      "strata_top1": null,
+      "host_top1": null,
+      "guest_top1": null,
+      "probes": [
+        2140,
+        220,
+        82,
+        63,
+        24529
+      ],
+      "tensors": null
+    },
+    {
+      "id": "n8",
+      "ids": "prompt_n8.ids",
+      "n_prefill": 8,
+      "strata_top1": null,
+      "host_top1": null,
+      "guest_top1": null,
+      "probes": [
+        2140,
+        220,
+        82,
+        63,
+        24529
+      ],
+      "tensors": null
+    },
+    {
+      "id": "n32",
+      "ids": "prompt_n32.ids",
+      "n_prefill": 32,
+      "strata_top1": null,
+      "host_top1": null,
+      "guest_top1": null,
+      "probes": [
+        2140,
+        220,
+        82,
+        63,
+        24529
+      ],
+      "tensors": null
+    }
+  ],
+  "verdicts": {
+    "decode_ok": "forward host (et guest si demand\u00e9) termine sans erreur",
+    "match_ref": "top-1 == strata_top1 pour chaque prompt o\u00f9 strata_top1 est non-null",
+    "artifact_runs": "sortie s\u00e9rie guest seule, sans cube de remplacement (GATEWAY_PROOF=1)"
+  }
+}

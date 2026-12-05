@@ -17,11 +17,13 @@ Philosophie héritée de [llm.asm](https://github.com/alesha-pro/llm.asm) / `zer
 | | |
 | --- | --- |
 | Codec MoE / unembed / 48 visites | **fermé** (SF4 FWHT + denom 4032, etc.) |
-| Gateway guest → Vite | **smoke OK** (`make gateway-play`) |
+| Banc de validation (3 verdicts) | **en place** — [`docs/VALIDATE.md`](docs/VALIDATE.md) |
+| Gateway guest → Vite | smoke `make gateway-play` ; preuve stricte `make gateway-prove` |
 | Top-1 freestanding = Strata `import` (2140) | **ouvert** — meilleur score @135 ≈ 18.6, argmax encore ≠ 2140 |
 | `:8080` | **réf logits seulement**, pas le chemin produit |
 
-Détail des ablations et de la carte d’attention : [`docs/FORWARD-PARITY.md`](docs/FORWARD-PARITY.md).
+Ce repo = **banc de validation** du cœur C `libink` (hôte ↔ guest), pas un moteur d’apps.  
+Détail parité : [`docs/FORWARD-PARITY.md`](docs/FORWARD-PARITY.md).
 
 ## Démarrer
 
@@ -73,6 +75,18 @@ Profil OpenCode bifurcation (guest raisonne / hôte WebGL) :
 
 Kernels / bind pack : sibling [`inkling-abi-spike`](../inkling-abi-spike/) (`ink_pack_bind`, SF4, Q8_ROW…).
 
+## Validation
+
+```bash
+make validate              # smoke n=1 + INK_STRICT (SKIP_MOE) — decode_ok
+VALIDATE_MODE=full make validate   # n1/n8/n32 full MoE (lent)
+make ablate-modes          # hf / lag0 / llama vs old @1/@8
+FULL_MOE=1 make ablate-modes
+make gateway-prove         # guest obligatoire, pas de cube
+```
+
+Refs : `fixtures/refs/` — remplir `strata_top1` dans `expected.json` pour `match_ref`.
+
 ## Commandes utiles
 
 | Cible | Effet |
@@ -88,5 +102,6 @@ Kernels / bind pack : sibling [`inkling-abi-spike`](../inkling-abi-spike/) (`ink
 
 - [`PROOF.md`](PROOF.md) — claims livrés / ouverts  
 - [`TESTS.md`](TESTS.md) — journal des smokes  
+- [`docs/VALIDATE.md`](docs/VALIDATE.md) — contrat 3 verdicts  
 - [`docs/FORWARD-PARITY.md`](docs/FORWARD-PARITY.md) — parité vs Strata  
 - [`docs/PROFIL-inkling-zero.md`](docs/PROFIL-inkling-zero.md) — contrat bifurcation  
