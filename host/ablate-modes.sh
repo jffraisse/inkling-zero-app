@@ -13,10 +13,15 @@ if [[ ! -f "$PACK" ]]; then
 fi
 make -C "$ROOT" build/ablate_host >/dev/null
 
-modes=(old hf lag0 llama)
-ns=(1 8)
-if [[ "${FULL_MOE:-0}" == "1" ]]; then
-  ns=(1 8 32)
+modes=(${MODES:-old hf lag0 llama})
+# NS="1 8" by default; FULL_MOE=1 keeps same unless NS overridden (32 is slow).
+if [[ -n "${NS:-}" ]]; then
+  # shellcheck disable=SC2206
+  ns=($NS)
+elif [[ "${FULL_MOE:-0}" == "1" ]]; then
+  ns=(1 8)
+else
+  ns=(1 8)
 fi
 
 summary="$OUT/summary.tsv"

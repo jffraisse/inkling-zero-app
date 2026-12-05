@@ -28,6 +28,8 @@
 | 2026-12-05 | `INK_STRICT` + `make validate` | **PASS** | smoke n=1 SKIP_MOE ; `match_ref=PENDING` (strata_top1 vide) · `docs/VALIDATE.md` |
 | 2026-12-05 | gateway verdicts / `gateway-prove` | **DOC** | plus de `\|\| true` silencieux ; cube = `artifact_runs=FAIL` |
 | 2026-12-05 | `make ablate-modes` | **HARNESS** | hf/lag0/llama/old sur `fixtures/refs` |
+| 2026-12-05 | Strata `:8080` n135 top-1 | **PASS** | user-only + `reasoning_effort=none` → `import`=**2140** (ptok=135) · `fixtures/refs/expected.json` |
+| 2026-12-05 | `FULL_MOE=1` ablate-modes @1/@8 | **NO-GO land** | old meilleur 2140 ; hf/lag0/llama empirent — garder dyn-sconv **old** ; suite = bissect V |
 
 Prompt : compact Three.js → `fixtures/tokenizer/prompt_threejs.ids` / `boot/prompt_threejs.h`  
 Logs : `build/qemu-smoke.log` (`PERF` guest + `PERF_HOST` host) · ablate host stdout

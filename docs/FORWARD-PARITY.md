@@ -343,12 +343,31 @@ Dyn sconv modes @135 SKIP (corr vs Strata + ranking) :
 
 `hf` aligne le mieux K/V/Y et monte 2140, mais 220 monte plus (gap pire). `lag0`/`llama` réduisent le gap sans flip. **Ne pas lander `hf` sans multi-n full MoE.**
 
+## FULL_MOE multi-n sur refs (2026-12-05) — **pas de land**
+
+`FULL_MOE=1 NS='1 8' make ablate-modes` (`INK_STRICT`, probes) :
+
+| mode | n | best | 2140 | gap 220−2140 |
+| --- | ---: | ---: | ---: | ---: |
+| **old** | 1 | 220 | **14.13** | 14.2 |
+| **old** | 8 | 220 | **10.04** | 15.5 |
+| hf | 1 | 220 | 12.91 | 14.7 |
+| hf | 8 | 220 | 6.45 | **20.5** (pire) |
+| lag0 | 1 | 220 | 13.51 | 13.5 |
+| lag0 | 8 | **82** | 1.46 | 13.5 (2140 effondré) |
+| llama | 1 | 220 | 11.78 | 15.1 |
+| llama | 8 | 220 | 6.02 | 14.3 |
+
+→ Garder défaut **old**. Enchaîner bissect **V** (entrée proj → sortie → sconv → rms), pas un autre mode dyn-sconv.
+
+Réf Strata n135 : chat user-only + `reasoning_effort=none` → top-1 **2140** (`fixtures/refs/expected.json`).
+
 ## Ouvert
 
 1. Top-1 **2140** @135 — gap ~8.3 softcap vs 220 ; plafond ~22.5@135. Hors SF4/unembed/expert-kernel.
-2. **`in_q` L17** (et amont) vs Strata — Q/sink/attn_out corr≈0 ; experts MoE OK une fois `xn` bon.
-3. Dyn sconv : défaut old OK ; land `hf`/`lag0` via `make ablate-modes` / `FULL_MOE=1` (harnais `fixtures/refs/`).
+2. Bissect **V** vs Strata (corr V déjà la plus faible) — dumps sous `fixtures/refs/tensors/`.
+3. Dyn sconv : défaut **old** confirmé full MoE @1/@8 ; hf/lag0/llama **NO-GO**.
 4. Gap @8 full→SKIP_MOE ; @55 MoE blesse mid-prompt.
 5. MLP controller après top-1.
 6. Smoke guest QEMU FWHT-SF4 + 4032.
-7. Remplir `fixtures/refs/expected.json` `strata_top1` (+ tenseurs V) — voir [`VALIDATE.md`](VALIDATE.md).
+7. Préfixes courts : `strata_top1` TBD (dump par IDs) — voir [`VALIDATE.md`](VALIDATE.md).

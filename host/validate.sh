@@ -26,6 +26,8 @@ make -C "$ROOT" build/ablate_host >/dev/null
 declare -a PROMPTS=()
 if [[ "$MODE" == "full" ]]; then
   PROMPTS=(n1 n8 n32)
+elif [[ "$MODE" == "n135" ]]; then
+  PROMPTS=(n135)
 else
   # smoke: n1 only, SKIP_MOE for vitesse harnais (STRICT compte les stand-ins)
   PROMPTS=(n1)

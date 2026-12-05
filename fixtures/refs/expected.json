@@ -8,7 +8,7 @@
       "ids": "prompt_n1.ids",
       "n_prefill": 1,
       "strata_top1": null,
-      "host_top1": null,
+      "host_top1": 220,
       "guest_top1": null,
       "probes": [
         2140,
@@ -17,14 +17,16 @@
         63,
         24529
       ],
-      "tensors": null
+      "tensors": null,
+      "notes": "prefix mid-template \u2014 strata_top1 via engine token dump TBD",
+      "host_note": "FULL_MOE old @1 best=220 probe2140=14.13"
     },
     {
       "id": "n8",
       "ids": "prompt_n8.ids",
       "n_prefill": 8,
       "strata_top1": null,
-      "host_top1": null,
+      "host_top1": 220,
       "guest_top1": null,
       "probes": [
         2140,
@@ -33,7 +35,9 @@
         63,
         24529
       ],
-      "tensors": null
+      "tensors": null,
+      "notes": "prefix mid-template \u2014 strata_top1 via engine token dump TBD",
+      "host_note": "FULL_MOE old @8 best=220 probe2140=10.04"
     },
     {
       "id": "n32",
@@ -49,12 +53,36 @@
         63,
         24529
       ],
-      "tensors": null
+      "tensors": null,
+      "notes": "prefix mid-template \u2014 strata_top1 via engine token dump TBD"
+    },
+    {
+      "id": "n135",
+      "ids": "prompt_n135.ids",
+      "n_prefill": 135,
+      "strata_top1": 2140,
+      "host_top1": 220,
+      "guest_top1": null,
+      "probes": [
+        2140,
+        220,
+        82,
+        63,
+        24529
+      ],
+      "tensors": null,
+      "notes": "API chat user-only + reasoning_effort=none; first content token import=2140",
+      "host_note": "historically best=220 @135 full MoE; strata=2140"
     }
   ],
   "verdicts": {
     "decode_ok": "forward host (et guest si demand\u00e9) termine sans erreur",
     "match_ref": "top-1 == strata_top1 pour chaque prompt o\u00f9 strata_top1 est non-null",
     "artifact_runs": "sortie s\u00e9rie guest seule, sans cube de remplacement (GATEWAY_PROOF=1)"
+  },
+  "strata_query": {
+    "endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+    "reasoning_effort": "none",
+    "messages": "user-only (matches tok_export 135 ids)"
   }
 }

@@ -16,7 +16,8 @@ Un canvas qui tourne avec un cube de remplacement = **échec** `artifact_runs`, 
 
 `fixtures/refs/` — prompts courts (`n1` / `n8` / `n32`) dérivés du prompt Three.js.
 
-Remplir `strata_top1` (et plus tard `tensors/`) depuis Strata sur le **même** préfixe d’IDs. Tant que `strata_top1` est `null`, `match_ref=PENDING` (pas un faux PASS).
+`n135` : `strata_top1=2140` déjà renseigné (`host/strata_top1.py` — chat user-only + `reasoning_effort=none`).  
+Préfixes courts : laisser `null` jusqu’à un dump moteur par IDs. Tant que `null`, `match_ref=PENDING` (pas un faux PASS).
 
 ## `INK_STRICT`
 
