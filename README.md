@@ -1,53 +1,92 @@
 # Inkling Zero-App
 
-Archi **sans OS guest** (pattern [llm.asm](https://github.com/alesha-pro/llm.asm) / `zero-app-os-demo`) pour **Inkling 2 Mini** :
+Un guest **Multiboot freestanding** qui fait tourner le forward d’**Inkling 2 Mini** sur CPU (poids en NVDIMM), puis **bifurque** : le guest raisonne et émet un artefact texte ; l’hôte (Vite / WebGL) l’exécute.
 
-- Multiboot ELF freestanding (C + stub GAS)
-- Poids en **NVDIMM** (`memory-backend-file`)
-- Kernels depuis [`inkling-abi-spike`](../inkling-abi-spike/) (`ink_pack_bind`, SF4, Q8_ROW…)
-- **Bifurcation** : guest raisonne → artefact texte ; hôte Vite/WebGL exécute (`make gateway-play`)
+Philosophie héritée de [llm.asm](https://github.com/alesha-pro/llm.asm) / `zero-app-os` — pas d’OS guest, pas de chat API produit. Les benches GPU et le rendu « vrai » restent chez Strata / Maya ; ici on prouve le chemin **CPU + pack + gateway**.
 
-**Prod / benches GPU** = Strata / Maya. Ici = preuve guest CPU.  
-**Pas** une API chat produit (`:8080` = réf logits seulement).
+```
+┌─────────────────────┐         artefact          ┌──────────────────┐
+│  QEMU / KVM guest   │  ── BEGIN ARTIFACT ──►    │  Hôte Vite/WebGL │
+│  libink + SQ-15     │                           │  Three.js shmup  │
+│  (raisonne)         │                           │  (exécute)       │
+└─────────────────────┘                           └──────────────────┘
+```
 
-Parité forward / MoE SF4 : [`docs/FORWARD-PARITY.md`](docs/FORWARD-PARITY.md) (probe2140, défauts FWHT + denom 4032).
+## Où on en est
 
-## Build
+| | |
+| --- | --- |
+| Codec MoE / unembed / 48 visites | **fermé** (SF4 FWHT + denom 4032, etc.) |
+| Gateway guest → Vite | **smoke OK** (`make gateway-play`) |
+| Top-1 freestanding = Strata `import` (2140) | **ouvert** — meilleur score @135 ≈ 18.6, argmax encore ≠ 2140 |
+| `:8080` | **réf logits seulement**, pas le chemin produit |
+
+Détail des ablations et de la carte d’attention : [`docs/FORWARD-PARITY.md`](docs/FORWARD-PARITY.md).
+
+## Démarrer
+
+Prérequis : GCC, QEMU/KVM, Python 3. Fixture légère d’abord ; SQ-15 (~14 Go aligné) pour le forward réel.
 
 ```bash
 cd ~/Work/inkling-zero-app
+
 make fixture      # nvdimm/inkling-fixture.bin (STRATA + INKZ layer0)
-make layer-fs     # host bind == make layer spike
+make layer-fs     # bind host == spike
 make decode       # 48 visites → ASCII
 make elf          # os/inkling-zero.elf
-make qemu         # smoke QEMU/KVM serial (+ shmup bot)
-make play           # smoke VGA only (noVNC) — pas le test Three.js
-make gateway        # guest prompt Three.js + verify hôte
-make gateway-play   # **test Three.js** : guest/host pack-tok → testThree-shmup-zero → Vite
-make tok-export     # tokenizer Inkling → detok.bin + prompt ids
-make decode-pack-tok
+make qemu         # smoke série (+ shmup bot)
 ```
 
-Projet canvas neuf : `~/Work/testThree-shmup-zero` (pas `shmup2`). `SKIP_GUEST=1` pour skip QEMU.
+### Gateway Three.js (le test qui compte)
 
+```bash
+make gateway-play   # guest prompt → verify hôte → Vite
+# SKIP_GUEST=1 pour rejouer seulement la jambe hôte
+```
 
-Interactif série : `./host/run-qemu.sh` puis `l`/`d`/`t`/`g` (jeu) / prompt / `q`.
+Canvas cible : `~/Work/testThree-shmup-zero` (pas `shmup2`).  
+`make play` / noVNC = **smoke VGA texte** (`ink_shmup.c`) — même brief jeu, **pas** le rendu WebGL.
 
-SQ-15 live : `./host/run-qemu.sh --sq15` · jeu : `./host/run-qemu.sh --play`.
+### Interactif
 
-> Three.js ne tourne pas sans navigateur : le shmup freestanding est **VGA texte** (`ink_shmup.c`), même brief (armes / score / vies).
+```bash
+./host/run-qemu.sh              # série : l / d / t / g / prompt / q
+./host/run-qemu.sh --sq15       # poids live SQ-15
+./host/run-qemu.sh --play       # mode jeu
+```
 
-Profil OpenCode **bifurcation** (guest raisonne / hôte WebGL) :  
-`~/Work/configs-5080/apply.sh inkling-zero` — détail [`docs/PROFIL-inkling-zero.md`](docs/PROFIL-inkling-zero.md).
+Profil OpenCode bifurcation (guest raisonne / hôte WebGL) :  
+`~/Work/configs-5080/apply.sh inkling-zero` — voir [`docs/PROFIL-inkling-zero.md`](docs/PROFIL-inkling-zero.md).
 
 ## Layout
 
 | Chemin | Rôle |
 | --- | --- |
-| `boot/` | Multiboot + console + `kernel_main` |
-| `libink/` | ABI freestanding |
-| `vendor/llm.asm/` | référence lecture seule |
-| `nvdimm/` | image fixture (ou SQ-15) |
-| `host/run-qemu.sh` | lanceur KVM |
+| `boot/` | Multiboot, console, `kernel_main` |
+| `libink/` | Forward freestanding (attn, MoE, unembed, decode) |
+| `include/` | ABI publique |
+| `host/` | QEMU, packing fixture, gateway Vite |
+| `tests/` | Harnais host (layer, visits, parity S6…) |
+| `fixtures/tokenizer/` | BPE Inkling + prompt Three.js |
+| `nvdimm/` | Fixture locale / SQ-15 (**non versionné** — trop gros) |
+| `vendor/llm.asm/` | Référence lecture seule (pattern zero-app) |
 
-Docs : [`TESTS.md`](TESTS.md) · [`PROOF.md`](PROOF.md) · [`docs/FORWARD-PARITY.md`](docs/FORWARD-PARITY.md) · [`docs/PROFIL-inkling-zero.md`](docs/PROFIL-inkling-zero.md) · index [`../CHANTIERS.md`](../CHANTIERS.md).
+Kernels / bind pack : sibling [`inkling-abi-spike`](../inkling-abi-spike/) (`ink_pack_bind`, SF4, Q8_ROW…).
+
+## Commandes utiles
+
+| Cible | Effet |
+| --- | --- |
+| `make visits48` | sconv / sink / rel / MoE ×48 |
+| `make parity-s6` | déquant S6_K == `host/s6_codec.py` |
+| `make tok-export` | tokenizer → `detok.bin` + ids prompt |
+| `make decode-pack-tok` | decode pack + BPE |
+| `make gateway` | artefact guest + verify hôte (sans play) |
+| `make draft` | propose / verify préfixe |
+
+## Docs
+
+- [`PROOF.md`](PROOF.md) — claims livrés / ouverts  
+- [`TESTS.md`](TESTS.md) — journal des smokes  
+- [`docs/FORWARD-PARITY.md`](docs/FORWARD-PARITY.md) — parité vs Strata  
+- [`docs/PROFIL-inkling-zero.md`](docs/PROFIL-inkling-zero.md) — contrat bifurcation  
