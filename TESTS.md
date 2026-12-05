@@ -30,6 +30,7 @@
 | 2026-12-05 | `make ablate-modes` | **HARNESS** | hf/lag0/llama/old sur `fixtures/refs` |
 | 2026-12-05 | Strata `:8080` n135 top-1 | **PASS** | user-only + `reasoning_effort=none` → `import`=**2140** (ptok=135) · `fixtures/refs/expected.json` |
 | 2026-12-05 | `FULL_MOE=1` ablate-modes @1/@8 | **NO-GO land** | old meilleur 2140 ; hf/lag0/llama empirent — garder dyn-sconv **old** ; suite = bissect V |
+| 2026-12-05 | Bissect V @135 SKIP stages | **DOC** | V_pre≻V_mid sur L11/L17 (sconv casse) ; V_pre~0.3 → in_v/Wv ; `INK_SKIP_V_RMS` NO-GO @8 |
 
 Prompt : compact Three.js → `fixtures/tokenizer/prompt_threejs.ids` / `boot/prompt_threejs.h`  
 Logs : `build/qemu-smoke.log` (`PERF` guest + `PERF_HOST` host) · ablate host stdout

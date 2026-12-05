@@ -1344,6 +1344,29 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
             gemv_q_or_bf16(wq, wq_n, INK_Q_DIM, INK_HIDDEN, in_q, q) == 0 &&
             ink_bf16_gemv(wk, wk_n, INK_KV_DIM, INK_HIDDEN, in_k, k) == 0 &&
             ink_bf16_gemv(wv, wv_n, INK_KV_DIM, INK_HIDDEN, in_v, v) == 0) {
+#ifndef INK_FREESTANDING
+          /* V bisect: gemv output before KV sconv / rms. */
+          if (getenv("INK_DUMP_ATTN_TENSORS") && getenv("INK_DUMP_ATTN_ALL") &&
+              atoi(getenv("INK_DUMP_ATTN_TENSORS")) == pos &&
+              !layer_is_local(layer)) {
+            char path[160];
+            FILE *f;
+            snprintf(path, sizeof(path), "/tmp/fs_attn_L%02d_p%d_v_pre.f32",
+                     layer, pass);
+            f = fopen(path, "wb");
+            if (f) {
+              fwrite(v, sizeof(float), (size_t)INK_KV_DIM, f);
+              fclose(f);
+            }
+            snprintf(path, sizeof(path), "/tmp/fs_attn_L%02d_p%d_inv.f32", layer,
+                     pass);
+            f = fopen(path, "wb");
+            if (f) {
+              fwrite(in_v, sizeof(float), (size_t)INK_HIDDEN, f);
+              fclose(f);
+            }
+          }
+#endif
           /* Local: depthwise k/v sconv. Global: static_w + weight_proj. */
 #ifndef INK_FREESTANDING
           if (getenv("INK_SKIP_SCONV") || getenv("INK_SKIP_KV_SCONV")) {
@@ -1386,10 +1409,28 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
               kv_sconv_apply(wv_sconv, v,
                              kv_sconv_slot(kv_sconv, layer, pass, 1), k_tmp);
           }
+#ifndef INK_FREESTANDING
+          if (getenv("INK_DUMP_ATTN_TENSORS") && getenv("INK_DUMP_ATTN_ALL") &&
+              atoi(getenv("INK_DUMP_ATTN_TENSORS")) == pos &&
+              !layer_is_local(layer)) {
+            char path[160];
+            FILE *f;
+            snprintf(path, sizeof(path), "/tmp/fs_attn_L%02d_p%d_v_mids.f32",
+                     layer, pass);
+            f = fopen(path, "wb");
+            if (f) {
+              fwrite(v, sizeof(float), (size_t)INK_KV_DIM, f);
+              fclose(f);
+            }
+          }
+#endif
           ink_attn_scale_l2_clip(q, q_clip_scale, INK_N_HEAD_Q, INK_HEAD_DIM,
                                  INK_QK_CLIP);
           ink_attn_l2_clip(k, INK_N_HEAD_KV, INK_HEAD_DIM, INK_QK_CLIP);
-          ink_value_rms_norm(v, INK_N_HEAD_KV, INK_HEAD_DIM, 1e-6f);
+#ifndef INK_FREESTANDING
+          if (!getenv("INK_SKIP_V_RMS"))
+#endif
+            ink_value_rms_norm(v, INK_N_HEAD_KV, INK_HEAD_DIM, 1e-6f);
 
           if (wr &&
 #ifndef INK_FREESTANDING

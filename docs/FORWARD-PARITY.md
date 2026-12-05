@@ -362,12 +362,29 @@ Dyn sconv modes @135 SKIP (corr vs Strata + ranking) :
 
 Réf Strata n135 : chat user-only + `reasoning_effort=none` → top-1 **2140** (`fixtures/refs/expected.json`).
 
+## Bissect V @135 SKIP (2026-12-05)
+
+Dumps FS `INK_DUMP_ATTN_ALL` @ pos=134 : `v_pre` (post-`Wv`) → `v_mids` (post KV-sconv) → `v` (post `value_rms`) vs Strata `V[-1]`.
+
+| slot | V_pre | V_mid | V_rms | K | Y |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| v5 L5p0 | 0.32 | 0.33 | **0.36** | 0.51 | 0.20 |
+| v11 L11p0 | **0.26** | 0.19 | 0.14 | 0.44 | 0.17 |
+| v17 L17p0 | **0.26** | 0.09 | 0.18 | 0.29 | 0.07 |
+| v41 L17p2 | **0.30** | 0.12 | 0.19 | 0.26 | 0.17 |
+| v47 L23p0 | **0.35** | 0.24 | 0.31 | 0.36 | 0.40 |
+
+- Sur L11/L17/L23 : **KV-sconv casse la corr V** (pre ≫ mid). RMS ensuite peu change (L17p2 mid≈rms headwise).
+- Même `V_pre` plafonne ~0.3 → écart **avant** sconv : `in_v` / mix aq / `Wv` (ou layout).
+- `INK_SKIP_V_RMS` @8 : 2140 ≈ neutre ; 220 monte (gap pire) — **ne pas lander**.
+- Suite : corriger **in_v** (aq / value-norm) puis revoir v_sconv ; dumps `*_inv.f32` / `*_v_pre.f32` via `INK_DUMP_ATTN_ALL`.
+
 ## Ouvert
 
 1. Top-1 **2140** @135 — gap ~8.3 softcap vs 220 ; plafond ~22.5@135. Hors SF4/unembed/expert-kernel.
-2. Bissect **V** vs Strata (corr V déjà la plus faible) — dumps sous `fixtures/refs/tensors/`.
-3. Dyn sconv : défaut **old** confirmé full MoE @1/@8 ; hf/lag0/llama **NO-GO**.
+2. **in_v / Wv** (V_pre déjà mal aligné) — priorité sur dyn-sconv modes.
+3. v_sconv : dégrade corr V post-gemv ; ne pas retoucher sans in_v OK.
 4. Gap @8 full→SKIP_MOE ; @55 MoE blesse mid-prompt.
 5. MLP controller après top-1.
 6. Smoke guest QEMU FWHT-SF4 + 4032.
-7. Préfixes courts : `strata_top1` TBD (dump par IDs) — voir [`VALIDATE.md`](VALIDATE.md).
+7. Préfixes courts : `strata_top1` TBD — voir [`VALIDATE.md`](VALIDATE.md).
