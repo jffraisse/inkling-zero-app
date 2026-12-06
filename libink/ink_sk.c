@@ -3,6 +3,9 @@
 #include "ink_math.h"
 #include <string.h>
 #include <stdlib.h>
+#ifndef INK_FREESTANDING
+#include <omp.h>
+#endif
 
 size_t ink_sk_superblock_bytes(ink_sk_code code) {
   switch (code) {
@@ -192,7 +195,6 @@ int ink_sk_dequant(const uint8_t *raw, size_t raw_bytes, ink_sk_code code,
                    float *out, size_t n_weights) {
   size_t sb_b, n_sb, s, g, j;
   const uint8_t *blk;
-  uint8_t q[256];
   float half;
 
   if (!raw || !out || n_weights == 0 || (n_weights % INK_SK_QK) != 0)
@@ -215,9 +217,13 @@ int ink_sk_dequant(const uint8_t *raw, size_t raw_bytes, ink_sk_code code,
   else
     return -4;
 
+#ifndef INK_FREESTANDING
+#pragma omp parallel for schedule(static) private(g, j, blk)
+#endif
   for (s = 0; s < n_sb; s++) {
     uint16_t Dbits;
     float D, eff[4];
+    uint8_t qloc[256];
     blk = raw + s * sb_b;
     memcpy(&Dbits, blk, 2);
     D = ink_fp16_to_f32(Dbits);
@@ -225,17 +231,17 @@ int ink_sk_dequant(const uint8_t *raw, size_t raw_bytes, ink_sk_code code,
       eff[g] = D * ((float)blk[2 + g] / 255.0f);
 
     if (code == INK_SK_S3_K)
-      unpack_s3k_sb(blk + 6, q);
+      unpack_s3k_sb(blk + 6, qloc);
     else if (code == INK_SK_S4_K)
-      unpack_s4k_sb(blk + 6, q);
+      unpack_s4k_sb(blk + 6, qloc);
     else if (code == INK_SK_S5_K)
-      unpack_s5k_sb(blk + 6, q);
+      unpack_s5k_sb(blk + 6, qloc);
     else
-      unpack_s6k_sb(blk + 6, q);
+      unpack_s6k_sb(blk + 6, qloc);
 
     for (g = 0; g < 4; g++) {
       for (j = 0; j < INK_SK_SUB; j++) {
-        float qf = (float)q[g * INK_SK_SUB + j] - half;
+        float qf = (float)qloc[g * INK_SK_SUB + j] - half;
         out[s * INK_SK_QK + g * INK_SK_SUB + j] = qf * eff[g];
       }
     }
@@ -243,13 +249,12 @@ int ink_sk_dequant(const uint8_t *raw, size_t raw_bytes, ink_sk_code code,
   return 0;
 }
 
-static int e2m1_doubled(int code) {
-  int s = (code >> 3) & 1;
-  int e = (code >> 1) & 3;
-  int m = code & 1;
-  int mag = (e == 0) ? m : ((2 + m) << (e - 1));
-  return s ? -mag : mag;
-}
+/* E2M1 codes 0..15 → doubled magnitude (×2 of real E2M1). */
+static const int8_t e2m1_tab[16] = {
+    0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12,
+};
+
+static int e2m1_doubled(int code) { return (int)e2m1_tab[code & 15]; }
 
 static float ue4m3_half(uint8_t x) {
   uint32_t exp, man, bits;
@@ -269,6 +274,14 @@ static void dequant_nvfp4_block(const uint8_t *blk, float *out64) {
   /* SQ-15 SF4 on-disk: 36 B = 4×UE4M3 + 32 qs (ggml NVFP4 block).
    * Per 16-group: lo[0:8] then hi[0:8]. */
   int grp, j;
+#ifndef INK_FREESTANDING
+  /* Ablation flag once per block (was: getenv 32×/block). */
+  static int nibble_cached, nibble_hilo;
+  if (!nibble_cached) {
+    nibble_hilo = getenv("INK_SF4_NIBBLE_HILO") != NULL;
+    nibble_cached = 1;
+  }
+#endif
   for (grp = 0; grp < 4; grp++) {
     float s = ue4m3_half(blk[grp]);
     float *dst = out64 + 16 * grp;
@@ -276,7 +289,7 @@ static void dequant_nvfp4_block(const uint8_t *blk, float *out64) {
     for (j = 0; j < 8; j++) {
       uint8_t b = qs[j];
 #ifndef INK_FREESTANDING
-      if (getenv("INK_SF4_NIBBLE_HILO")) {
+      if (nibble_hilo) {
         dst[j] = s * (float)e2m1_doubled(b >> 4);
         dst[8 + j] = s * (float)e2m1_doubled(b & 15);
       } else
@@ -317,7 +330,6 @@ int ink_sf4_dequant(const uint8_t *blocks, size_t bytes, float amax, float denom
                     float *out, size_t n_weights) {
   size_t n_blk, b, i;
   float scale;
-  float tmp[64];
 
   if (!blocks || !out || n_weights == 0 || (n_weights % INK_SK_NVFP4_QK) != 0)
     return -1;
@@ -328,10 +340,239 @@ int ink_sf4_dequant(const uint8_t *blocks, size_t bytes, float amax, float denom
     return -3;
   scale = amax / denom;
 
+#ifndef INK_FREESTANDING
+#pragma omp parallel for schedule(static) private(i)
+#endif
   for (b = 0; b < n_blk; b++) {
+    float tmp[64];
     dequant_nvfp4_block(blocks + b * INK_SK_NVFP4_BYTES, tmp);
     for (i = 0; i < 64; i++)
       out[b * 64 + i] = tmp[i] * scale;
+  }
+  return 0;
+}
+
+float ink_sf4_dot(const uint8_t *blocks, size_t n_weights, float amax, float denom,
+                  const float *x) {
+  size_t n_blk, b, i;
+  float scale, acc = 0.0f;
+  if (!blocks || !x || n_weights == 0 || (n_weights % INK_SK_NVFP4_QK) != 0)
+    return 0.0f;
+  if (!(denom > 0.0f) || !isfinite(amax) || !isfinite(denom))
+    return 0.0f;
+  n_blk = n_weights / (size_t)INK_SK_NVFP4_QK;
+  scale = amax / denom;
+  for (b = 0; b < n_blk; b++) {
+    float tmp[64];
+    const float *xb = x + b * 64;
+    dequant_nvfp4_block(blocks + b * INK_SK_NVFP4_BYTES, tmp);
+    for (i = 0; i < 64; i++)
+      tmp[i] *= scale;
+    acc += ink_dot_f32(tmp, xb, 64);
+  }
+  return acc;
+}
+
+static float sf4_situ_act(float g, float u, float gate_cap, float up_cap) {
+  float gs, us, e;
+  if (gate_cap < 1e-3f)
+    gate_cap = 4.0f;
+  if (up_cap < 1e-3f)
+    up_cap = 25.0f;
+  /* tanh softcap */
+  {
+    float t = g / gate_cap;
+    if (t > 5.0f)
+      t = 1.0f;
+    else if (t < -5.0f)
+      t = -1.0f;
+    else {
+      e = ink_expf(2.0f * t);
+      t = (e - 1.0f) / (e + 1.0f);
+    }
+    gs = gate_cap * t;
+  }
+  {
+    float t = u / up_cap;
+    if (t > 5.0f)
+      t = 1.0f;
+    else if (t < -5.0f)
+      t = -1.0f;
+    else {
+      e = ink_expf(2.0f * t);
+      t = (e - 1.0f) / (e + 1.0f);
+    }
+    us = up_cap * t;
+  }
+  e = ink_expf(-g);
+  return gs * (1.0f / (1.0f + e)) * us;
+}
+
+int ink_sf4_expert_situ(const uint8_t *gu_blocks, size_t gu_bytes,
+                        const uint8_t *dn_blocks, size_t dn_bytes, float amax_gu,
+                        float denom_gu, float amax_dn, float denom_dn,
+                        const float *x, int hidden, int inter, float scale,
+                        float gate_cap, float up_cap, float *y_accum) {
+  /* On-disk SF4 gu = up||gate (Strata/HF w13). situ wants gate||up rows. */
+  size_t row_blks_gu, row_blks_dn, need_gu, need_dn;
+  float mid[INK_EXPERT_INTER];
+  int i;
+
+  if (!gu_blocks || !dn_blocks || !x || !y_accum || hidden < 1 || inter < 1)
+    return -1;
+  if (inter > INK_EXPERT_INTER)
+    inter = INK_EXPERT_INTER;
+  if ((hidden % INK_SK_NVFP4_QK) != 0 || (inter % INK_SK_NVFP4_QK) != 0)
+    return -2;
+  row_blks_gu = (size_t)hidden / (size_t)INK_SK_NVFP4_QK;
+  row_blks_dn = (size_t)inter / (size_t)INK_SK_NVFP4_QK;
+  need_gu = (size_t)(2 * inter) * row_blks_gu * (size_t)INK_SK_NVFP4_BYTES;
+  need_dn = (size_t)hidden * row_blks_dn * (size_t)INK_SK_NVFP4_BYTES;
+  if (gu_bytes < need_gu || dn_bytes < need_dn)
+    return -3;
+
+#ifndef INK_FREESTANDING
+#pragma omp parallel for schedule(static)
+#endif
+  for (i = 0; i < inter; i++) {
+    const uint8_t *up_row =
+        gu_blocks + (size_t)i * row_blks_gu * (size_t)INK_SK_NVFP4_BYTES;
+    const uint8_t *gate_row =
+        gu_blocks +
+        (size_t)(i + inter) * row_blks_gu * (size_t)INK_SK_NVFP4_BYTES;
+    float g = ink_sf4_dot(gate_row, (size_t)hidden, amax_gu, denom_gu, x);
+    float u = ink_sf4_dot(up_row, (size_t)hidden, amax_gu, denom_gu, x);
+    mid[i] = sf4_situ_act(g, u, gate_cap, up_cap);
+  }
+
+#ifndef INK_FREESTANDING
+#pragma omp parallel for schedule(static)
+#endif
+  for (i = 0; i < hidden; i++) {
+    const uint8_t *drow =
+        dn_blocks + (size_t)i * row_blks_dn * (size_t)INK_SK_NVFP4_BYTES;
+    float acc = ink_sf4_dot(drow, (size_t)inter, amax_dn, denom_dn, mid);
+    y_accum[i] += scale * acc;
+  }
+  return 0;
+}
+
+static float sk_half_for(ink_sk_code code) {
+  if (code == INK_SK_S3_K)
+    return 3.5f;
+  if (code == INK_SK_S4_K)
+    return 7.5f;
+  if (code == INK_SK_S5_K)
+    return 15.5f;
+  if (code == INK_SK_S6_K)
+    return 31.5f;
+  return 0.0f;
+}
+
+static void sk_decode_sb(const uint8_t *blk, ink_sk_code code, float half,
+                         float out256[256]) {
+  uint16_t Dbits;
+  float D, eff[4];
+  uint8_t qloc[256];
+  int g, j;
+  memcpy(&Dbits, blk, 2);
+  D = ink_fp16_to_f32(Dbits);
+  for (g = 0; g < 4; g++)
+    eff[g] = D * ((float)blk[2 + g] / 255.0f);
+  if (code == INK_SK_S3_K)
+    unpack_s3k_sb(blk + 6, qloc);
+  else if (code == INK_SK_S4_K)
+    unpack_s4k_sb(blk + 6, qloc);
+  else if (code == INK_SK_S5_K)
+    unpack_s5k_sb(blk + 6, qloc);
+  else
+    unpack_s6k_sb(blk + 6, qloc);
+  for (g = 0; g < 4; g++) {
+    for (j = 0; j < INK_SK_SUB; j++) {
+      float qf = (float)qloc[g * INK_SK_SUB + j] - half;
+      out256[g * INK_SK_SUB + j] = qf * eff[g];
+    }
+  }
+}
+
+float ink_sk_dot(const uint8_t *raw, ink_sk_code code, size_t start, size_t n,
+                 const float *x) {
+  size_t sb_b, end, s0, s1, s;
+  float half, acc = 0.0f;
+  if (!raw || !x || n == 0)
+    return 0.0f;
+  sb_b = ink_sk_superblock_bytes(code);
+  half = sk_half_for(code);
+  if (sb_b == 0 || half <= 0.0f)
+    return 0.0f;
+  end = start + n;
+  s0 = start / (size_t)INK_SK_QK;
+  s1 = (end + (size_t)INK_SK_QK - 1u) / (size_t)INK_SK_QK;
+  for (s = s0; s < s1; s++) {
+    float w[256];
+    size_t base = s * (size_t)INK_SK_QK;
+    size_t i0 = (start > base) ? (start - base) : 0;
+    size_t i1 = (end < base + (size_t)INK_SK_QK) ? (end - base)
+                                                 : (size_t)INK_SK_QK;
+    sk_decode_sb(raw + s * sb_b, code, half, w);
+    if (i0 == 0 && i1 == (size_t)INK_SK_QK)
+      acc += ink_dot_f32(w, x + (base - start), (size_t)INK_SK_QK);
+    else
+      acc += ink_dot_f32(w + i0, x + ((base + i0) - start), i1 - i0);
+  }
+  return acc;
+}
+
+int ink_sk_expert_situ(const uint8_t *body, size_t body_n, ink_sk_code gu_c,
+                       ink_sk_code dn_c, const float *x, int hidden, int inter,
+                       float scale, float gate_cap, float up_cap, int apply_sq_xd,
+                       float *y_accum) {
+  ink_expert_body_layout lay;
+  const uint8_t *gu, *dn;
+  float mid[INK_EXPERT_INTER];
+  float inv_xd[INK_EXPERT_INTER];
+  int i;
+
+  if (!body || !x || !y_accum || hidden < 1 || inter < 1)
+    return -1;
+  if (inter > INK_EXPERT_INTER)
+    inter = INK_EXPERT_INTER;
+  if (ink_expert_body_compute(gu_c, dn_c, hidden, inter, &lay) != 0)
+    return -2;
+  if (lay.aligned_bytes > body_n)
+    return -3;
+  gu = body + lay.gu_offset;
+  dn = body + lay.dn_offset;
+
+  if (apply_sq_xd && lay.sq_xd_bytes >= (size_t)inter * 2u) {
+    const uint16_t *xd = (const uint16_t *)body;
+    for (i = 0; i < inter; i++) {
+      float s = ink_fp16_to_f32(xd[i]);
+      inv_xd[i] = (s > 1e-12f && ink_isfinitef(s)) ? (1.0f / s) : 1.0f;
+    }
+  } else {
+    for (i = 0; i < inter; i++)
+      inv_xd[i] = 1.0f;
+  }
+
+  /* S*_K gu is gate||up (no half-swap). */
+#ifndef INK_FREESTANDING
+#pragma omp parallel for schedule(static)
+#endif
+  for (i = 0; i < inter; i++) {
+    float g = ink_sk_dot(gu, gu_c, (size_t)i * (size_t)hidden, (size_t)hidden, x);
+    float u = ink_sk_dot(gu, gu_c,
+                         (size_t)(i + inter) * (size_t)hidden, (size_t)hidden, x);
+    mid[i] = sf4_situ_act(g, u, gate_cap, up_cap) * inv_xd[i];
+  }
+
+#ifndef INK_FREESTANDING
+#pragma omp parallel for schedule(static)
+#endif
+  for (i = 0; i < hidden; i++) {
+    float acc =
+        ink_sk_dot(dn, dn_c, (size_t)i * (size_t)inter, (size_t)inter, mid);
+    y_accum[i] += scale * acc;
   }
   return 0;
 }

@@ -2,6 +2,11 @@
 
 #include "ink_math.h"
 #include <string.h>
+#ifndef INK_FREESTANDING
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
+#endif
 
 float ink_bf16_to_f32(uint16_t h) {
   uint32_t u = (uint32_t)h << 16;
@@ -50,6 +55,35 @@ int ink_q8row_gemv(const uint8_t *raw, size_t bytes, int rows, int cols,
     return -1;
   if (q8row_parts(raw, bytes, rows, cols, &scales, &qs) != 0)
     return -2;
+#ifndef INK_FREESTANDING
+#if defined(__AVX2__) && defined(__FMA__)
+  for (r = 0; r < rows; r++) {
+    const int8_t *row = qs + (size_t)r * (size_t)cols;
+    __m256 vacc = _mm256_setzero_ps();
+    int c0 = 0;
+    float acc;
+    for (; c0 + 8 <= cols; c0 += 8) {
+      __m128i b = _mm_loadl_epi64((const __m128i *)(row + c0));
+      __m256i wi = _mm256_cvtepi8_epi32(b);
+      __m256 wf = _mm256_cvtepi32_ps(wi);
+      __m256 xf = _mm256_loadu_ps(x + c0);
+      vacc = _mm256_fmadd_ps(wf, xf, vacc);
+    }
+    {
+      __m128 lo = _mm256_castps256_ps128(vacc);
+      __m128 hi = _mm256_extractf128_ps(vacc, 1);
+      __m128 s = _mm_add_ps(lo, hi);
+      s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+      s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 1));
+      acc = _mm_cvtss_f32(s);
+    }
+    for (c = c0; c < cols; c++)
+      acc += (float)row[c] * x[c];
+    y[r] = acc * scales[r];
+  }
+  return 0;
+#endif
+#endif
   for (r = 0; r < rows; r++) {
     float acc = 0.0f;
     const int8_t *row = qs + (size_t)r * (size_t)cols;
@@ -85,6 +119,35 @@ int ink_bf16_gemv(const uint8_t *raw, size_t bytes, int rows, int cols,
   need = (size_t)rows * (size_t)cols * 2u;
   if (bytes < need)
     return -2;
+#ifndef INK_FREESTANDING
+#if defined(__AVX2__) && defined(__FMA__)
+  for (r = 0; r < rows; r++) {
+    const uint16_t *row = (const uint16_t *)(raw + (size_t)r * (size_t)cols * 2u);
+    __m256 vacc = _mm256_setzero_ps();
+    int c0 = 0;
+    float acc;
+    for (; c0 + 8 <= cols; c0 += 8) {
+      __m128i h = _mm_loadu_si128((const __m128i *)(row + c0));
+      __m256i w = _mm256_cvtepu16_epi32(h);
+      w = _mm256_slli_epi32(w, 16);
+      vacc = _mm256_fmadd_ps(_mm256_castsi256_ps(w), _mm256_loadu_ps(x + c0),
+                             vacc);
+    }
+    {
+      __m128 lo = _mm256_castps256_ps128(vacc);
+      __m128 hi = _mm256_extractf128_ps(vacc, 1);
+      __m128 s = _mm_add_ps(lo, hi);
+      s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+      s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 1));
+      acc = _mm_cvtss_f32(s);
+    }
+    for (c = c0; c < cols; c++)
+      acc += ink_bf16_to_f32(row[c]) * x[c];
+    y[r] = acc;
+  }
+  return 0;
+#endif
+#endif
   for (r = 0; r < rows; r++) {
     float acc = 0.0f;
     const uint8_t *row = raw + (size_t)r * (size_t)cols * 2u;

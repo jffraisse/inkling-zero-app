@@ -112,6 +112,38 @@ static int find_expert(const ink_expert_entry *ents, int layer, int expert_id,
   return -1;
 }
 
+/* Parse rank_map once per pack (was: every moe_layer_from_pack call). */
+static ink_expert_entry *g_rank_ents;
+static const ink_pack *g_rank_pack;
+
+static int ensure_rank_ents(const ink_pack *pack) {
+  const ink_pack_section *s3;
+  if (g_rank_ents && g_rank_pack == pack)
+    return 0;
+  if (g_rank_ents) {
+    free(g_rank_ents);
+    g_rank_ents = NULL;
+    g_rank_pack = NULL;
+  }
+  s3 = ink_pack_get_section(pack, INK_SEC_RANK_MAP);
+  if (!s3 || !pack->map)
+    return -1;
+  g_rank_ents = (ink_expert_entry *)malloc(sizeof(ink_expert_entry) *
+                                          (size_t)INK_STRATA_N_PHYSICAL_EXPERT);
+  if (!g_rank_ents)
+    return -2;
+  if (ink_pack_parse_rank_map((const unsigned char *)pack->map + s3->file_offset,
+                              (size_t)s3->byte_length,
+                              INK_STRATA_N_PHYSICAL_EXPERT, g_rank_ents,
+                              NULL) != 0) {
+    free(g_rank_ents);
+    g_rank_ents = NULL;
+    return -3;
+  }
+  g_rank_pack = pack;
+  return 0;
+}
+
 /* Dequant one SF4 or S3 expert body into gu/dn float buffers. */
 static int dequant_expert_body(const uint8_t *body, size_t body_n,
                                const ink_expert_entry *e, float *gu, float *dn,
@@ -191,7 +223,7 @@ static int dequant_expert_body(const uint8_t *body, size_t body_n,
 static int moe_layer_from_pack(const ink_pack *pack, const char *man,
                                size_t man_n, int layer, const float *xn,
                                float *moe_y) {
-  const ink_pack_section *s3, *s4;
+  const ink_pack_section *s4;
   ink_expert_entry *ents = NULL;
   float *gate_w = NULL, *gate_b = NULL, *logits = NULL;
   float *gu = NULL, *dn = NULL;
@@ -200,21 +232,12 @@ static int moe_layer_from_pack(const ink_pack *pack, const char *man,
   ink_router_out route;
   int e, i, rc = -1;
 
-  s3 = ink_pack_get_section(pack, INK_SEC_RANK_MAP);
   s4 = ink_pack_get_section(pack, INK_SEC_BODIES);
-  if (!s3 || !s4 || !pack->map)
+  if (!s4 || !pack->map)
     return -1;
-
-  ents = (ink_expert_entry *)malloc(sizeof(ink_expert_entry) *
-                                    (size_t)INK_STRATA_N_PHYSICAL_EXPERT);
-  if (!ents)
-    return -2;
-  if (ink_pack_parse_rank_map((const unsigned char *)pack->map + s3->file_offset,
-                              (size_t)s3->byte_length,
-                              INK_STRATA_N_PHYSICAL_EXPERT, ents, NULL) != 0) {
-    free(ents);
+  if (ensure_rank_ents(pack) != 0)
     return -3;
-  }
+  ents = g_rank_ents;
 
   {
     size_t gw_n = 0, gb_n = 0;
@@ -228,9 +251,10 @@ static int moe_layer_from_pack(const ink_pack *pack, const char *man,
     logits = (float *)malloc((size_t)INK_N_EXPERT * sizeof(float));
     gu_w = (size_t)(2 * INK_EXPERT_INTER * INK_HIDDEN);
     dn_w = (size_t)(INK_HIDDEN * INK_EXPERT_INTER);
-    gu = (float *)malloc(gu_w * sizeof(float));
-    dn = (float *)malloc(dn_w * sizeof(float));
-    if (!logits || !gu || !dn) {
+    /* gu/dn allocated lazily — fused SF4/S*_K paths need no FP32 buffers. */
+    gu = NULL;
+    dn = NULL;
+    if (!logits) {
       rc = -4;
       goto done;
     }
@@ -271,102 +295,243 @@ static int moe_layer_from_pack(const ink_pack *pack, const char *man,
   }
 #endif
 
+#ifndef INK_FREESTANDING
+  /* MoE ablation flags — once per process (was: getenv every expert). */
+  static int moe_flags_cached;
+  static int moe_sf4_only, moe_skip_sf4, moe_no_sf4_fwht, moe_no_sk_fwht;
+  static int moe_force_fwht, moe_no_sf4_swap, moe_sf4_interleave;
+  static int moe_sf4_transpose, moe_sf4_swiglu, moe_sk_swiglu, moe_sk_swap;
+  static int moe_sf4_tr_dn, moe_sf4_tr_gu, moe_no_sq_xd;
+  static float moe_scale_mul, moe_sf4_w_mul, moe_situ_gcap, moe_situ_ucap;
+  if (!moe_flags_cached) {
+    const char *sc, *sw, *gc, *uc;
+    moe_sf4_only = getenv("INK_MOE_SF4_ONLY") != NULL;
+    moe_skip_sf4 = getenv("INK_MOE_SKIP_SF4") != NULL;
+    moe_no_sf4_fwht = getenv("INK_MOE_NO_SF4_FWHT") != NULL;
+    moe_no_sk_fwht = getenv("INK_MOE_NO_SK_FWHT") != NULL;
+    moe_force_fwht = getenv("INK_MOE_FWHT") != NULL;
+    moe_no_sf4_swap = getenv("INK_MOE_NO_SF4_SWAP") != NULL;
+    moe_sf4_interleave = getenv("INK_MOE_SF4_INTERLEAVE") != NULL;
+    moe_sf4_transpose = getenv("INK_MOE_SF4_TRANSPOSE") != NULL;
+    moe_sf4_tr_dn = getenv("INK_MOE_SF4_TRANSPOSE_DN") != NULL;
+    moe_sf4_tr_gu = getenv("INK_MOE_SF4_TRANSPOSE_GU") != NULL;
+    moe_sf4_swiglu = getenv("INK_MOE_SF4_SWIGLU") != NULL;
+    moe_sk_swiglu = getenv("INK_MOE_SK_SWIGLU") != NULL;
+    moe_sk_swap = getenv("INK_MOE_SK_SWAP") != NULL;
+    moe_no_sq_xd = getenv("INK_MOE_NO_SQ_XD") != NULL;
+    moe_scale_mul = 1.0f;
+    moe_sf4_w_mul = 1.0f;
+    sc = getenv("INK_MOE_SCALE");
+    if (sc && sc[0])
+      moe_scale_mul = (float)atof(sc);
+    sw = getenv("INK_MOE_SF4_W");
+    if (sw && sw[0])
+      moe_sf4_w_mul = (float)atof(sw);
+    moe_situ_gcap = 4.0f;
+    moe_situ_ucap = 25.0f;
+    gc = getenv("INK_SITU_GATE_CAP");
+    uc = getenv("INK_SITU_UP_CAP");
+    if (gc && gc[0])
+      moe_situ_gcap = (float)atof(gc);
+    if (uc && uc[0])
+      moe_situ_ucap = (float)atof(uc);
+    moe_flags_cached = 1;
+  }
+#define MOE_SF4_ONLY moe_sf4_only
+#define MOE_SKIP_SF4 moe_skip_sf4
+#define MOE_NO_SF4_FWHT moe_no_sf4_fwht
+#define MOE_NO_SK_FWHT moe_no_sk_fwht
+#define MOE_FORCE_FWHT moe_force_fwht
+#define MOE_NO_SF4_SWAP moe_no_sf4_swap
+#define MOE_SF4_INTERLEAVE moe_sf4_interleave
+#define MOE_SF4_TRANSPOSE moe_sf4_transpose
+#define MOE_SF4_TR_DN moe_sf4_tr_dn
+#define MOE_SF4_TR_GU moe_sf4_tr_gu
+#define MOE_SF4_SWIGLU moe_sf4_swiglu
+#define MOE_SK_SWIGLU moe_sk_swiglu
+#define MOE_SK_SWAP moe_sk_swap
+#define MOE_NO_SQ_XD moe_no_sq_xd
+#define MOE_SCALE_MUL moe_scale_mul
+#define MOE_SF4_W_MUL moe_sf4_w_mul
+#define MOE_SITU_GCAP moe_situ_gcap
+#define MOE_SITU_UCAP moe_situ_ucap
+#else
+#define MOE_SF4_ONLY 0
+#define MOE_SKIP_SF4 0
+#define MOE_NO_SF4_FWHT 0
+#define MOE_NO_SK_FWHT 0
+#define MOE_FORCE_FWHT 0
+#define MOE_NO_SF4_SWAP 0
+#define MOE_SF4_INTERLEAVE 0
+#define MOE_SF4_TRANSPOSE 0
+#define MOE_SF4_TR_DN 0
+#define MOE_SF4_TR_GU 0
+#define MOE_SF4_SWIGLU 0
+#define MOE_SK_SWIGLU 0
+#define MOE_SK_SWAP 0
+#define MOE_NO_SQ_XD 0
+#define MOE_SCALE_MUL 1.0f
+#define MOE_SF4_W_MUL 1.0f
+#define MOE_SITU_GCAP 4.0f
+#define MOE_SITU_UCAP 25.0f
+#endif
+
   for (e = 0; e < INK_TOP_K; e++) {
     ink_expert_entry ent;
     const uint8_t *body;
-#ifndef INK_FREESTANDING
-    int sf4_only = getenv("INK_MOE_SF4_ONLY") != NULL;
-    int skip_sf4 = getenv("INK_MOE_SKIP_SF4") != NULL;
-#endif
     if (find_expert(ents, layer, route.idx[e], &ent) != 0) {
       rc = -5;
       goto done;
     }
-#ifndef INK_FREESTANDING
-    if (sf4_only &&
+    if (MOE_SF4_ONLY &&
         (ent.gu_code_id != (uint8_t)INK_SK_SF4 ||
          ent.dn_code_id != (uint8_t)INK_SK_SF4))
       continue;
-    if (skip_sf4 && ent.gu_code_id == (uint8_t)INK_SK_SF4 &&
+    if (MOE_SKIP_SF4 && ent.gu_code_id == (uint8_t)INK_SK_SF4 &&
         ent.dn_code_id == (uint8_t)INK_SK_SF4)
       continue;
-#endif
     if (ent.body_offset + ent.body_bytes > s4->byte_length) {
       rc = -6;
       goto done;
     }
     body = (const uint8_t *)pack->map + s4->file_offset + ent.body_offset;
-    if (dequant_expert_body(body, ent.body_bytes, &ent, gu, dn, gu_w, dn_w) !=
-        0) {
-      rc = -7;
-      goto done;
-    }
     {
       const float *x_gu = xn;
       float xh[INK_HIDDEN];
       int sk = (ent.gu_code_id == (uint8_t)INK_SK_S3_K ||
                 ent.gu_code_id == (uint8_t)INK_SK_S4_K ||
                 ent.gu_code_id == (uint8_t)INK_SK_S5_K);
-#ifndef INK_FREESTANDING
-      float w = route.weight[e];
-      const char *sc = getenv("INK_MOE_SCALE");
-      const char *sw;
-      if (sc && sc[0])
-        w *= (float)atof(sc);
-      sw = getenv("INK_MOE_SF4_W");
-      if (sw && sw[0] && ent.gu_code_id == (uint8_t)INK_SK_SF4)
-        w *= (float)atof(sw);
-#else
-      float w = route.weight[e];
-#endif
+      float w = route.weight[e] * MOE_SCALE_MUL;
+      int is_sf4 = (ent.gu_code_id == (uint8_t)INK_SK_SF4 &&
+                    ent.dn_code_id == (uint8_t)INK_SK_SF4);
+      if (is_sf4)
+        w *= MOE_SF4_W_MUL;
       /* S*_K gate/up: s_xform=2 Hadamard. SQ-15 SF4 also needs FWHT on
        * activations (ablation: closes most of SKIP_SF4 gap @n=8). */
       {
-        int do_fwht = sk || (ent.gu_code_id == (uint8_t)INK_SK_SF4);
-#ifndef INK_FREESTANDING
-        if (getenv("INK_MOE_NO_SF4_FWHT") && ent.gu_code_id == (uint8_t)INK_SK_SF4)
+        int do_fwht = sk || is_sf4;
+        if (MOE_NO_SF4_FWHT && is_sf4)
           do_fwht = 0;
-        if (getenv("INK_MOE_NO_SK_FWHT") && sk)
+        if (MOE_NO_SK_FWHT && sk)
           do_fwht = 0;
-        if (getenv("INK_MOE_FWHT"))
+        if (MOE_FORCE_FWHT)
           do_fwht = 1;
-#endif
         if (do_fwht) {
           ink_fwht64_f32(xn, xh, (size_t)INK_HIDDEN);
           x_gu = xh;
         }
       }
+
+      /* Fast path: fused SF4 dequant×gemv (no 30 Mo FP32 materialize / swap).
+       * Fallback to full dequant when exotic ablations need the buffers. */
+      if (is_sf4 && !MOE_SF4_INTERLEAVE && !MOE_SF4_TRANSPOSE &&
+          !MOE_SF4_TR_DN && !MOE_SF4_TR_GU && !MOE_SF4_SWIGLU &&
+          !MOE_NO_SF4_SWAP) {
+        ink_expert_body_layout lay;
+        ink_sf4_header hdr;
+        float agu, dgu, adn, ddn;
+        if (ink_expert_body_compute(INK_SK_SF4, INK_SK_SF4, INK_HIDDEN,
+                                    INK_EXPERT_INTER, &lay) != 0 ||
+            ink_sf4_header_parse(body, &hdr) != 0) {
+          rc = -7;
+          goto done;
+        }
+        agu = hdr.amax_gu;
+        dgu = hdr.denom_gu;
+        adn = hdr.amax_dn;
+        ddn = hdr.denom_dn;
+        if (dgu == 2688.0f)
+          dgu = 4032.0f;
+        if (ddn == 2688.0f)
+          ddn = 4032.0f;
+#ifndef INK_FREESTANDING
+        if (getenv("INK_MOE_SF4_NOSCALE")) {
+          agu = 1.0f;
+          dgu = 1.0f;
+          adn = 1.0f;
+          ddn = 1.0f;
+        } else if (getenv("INK_MOE_SF4_DENOM")) {
+          float d = (float)atof(getenv("INK_MOE_SF4_DENOM"));
+          if (d > 0.0f) {
+            dgu = d;
+            ddn = d;
+          }
+        }
+#endif
+        if (ink_sf4_expert_situ(body + lay.gu_offset,
+                                lay.n_blk_gu * lay.blk_bytes_gu,
+                                body + lay.dn_offset,
+                                lay.n_blk_dn * lay.blk_bytes_dn, agu, dgu, adn,
+                                ddn, x_gu, INK_HIDDEN, INK_EXPERT_INTER, w,
+                                MOE_SITU_GCAP, MOE_SITU_UCAP, moe_y) != 0) {
+          rc = -7;
+          goto done;
+        }
+        continue;
+      }
+
+      /* Fast path S*_K: fused dequant×situ (gate||up + sq_xd on mid). */
+      if (sk && !MOE_SK_SWAP && !MOE_SK_SWIGLU) {
+        if (ink_sk_expert_situ(body, ent.body_bytes, (ink_sk_code)ent.gu_code_id,
+                               (ink_sk_code)ent.dn_code_id, x_gu, INK_HIDDEN,
+                               INK_EXPERT_INTER, w, MOE_SITU_GCAP, MOE_SITU_UCAP,
+                               !MOE_NO_SQ_XD, moe_y) != 0) {
+          rc = -7;
+          goto done;
+        }
+        continue;
+      }
+
+      if (!gu || !dn) {
+        gu = (float *)malloc(gu_w * sizeof(float));
+        dn = (float *)malloc(dn_w * sizeof(float));
+        if (!gu || !dn) {
+          rc = -4;
+          goto done;
+        }
+      }
+      if (dequant_expert_body(body, ent.body_bytes, &ent, gu, dn, gu_w, dn_w) !=
+          0) {
+        rc = -7;
+        goto done;
+      }
       /* SF4 fused blob is up||gate (Strata/HF w13); S*_K stays gate||up.
        * INK_MOE_NO_SF4_SWAP skips the half-swap. INK_MOE_SF4_INTERLEAVE
        * rearranges blocked [gate|up] rows into [g0,u0,g1,u1,...]. */
 #ifndef INK_FREESTANDING
-      if (getenv("INK_MOE_SK_SWAP") && sk) {
+      if (MOE_SK_SWAP && sk) {
         size_t half = (size_t)INK_EXPERT_INTER * (size_t)INK_HIDDEN;
-        float *tmp = (float *)malloc(half * sizeof(float));
-        if (tmp) {
-          memcpy(tmp, gu, half * sizeof(float));
+        static float *swap_scratch;
+        static size_t swap_n;
+        if (!swap_scratch || swap_n < half) {
+          free(swap_scratch);
+          swap_scratch = (float *)malloc(half * sizeof(float));
+          swap_n = swap_scratch ? half : 0;
+        }
+        if (swap_scratch) {
+          memcpy(swap_scratch, gu, half * sizeof(float));
           memcpy(gu, gu + half, half * sizeof(float));
-          memcpy(gu + half, tmp, half * sizeof(float));
-          free(tmp);
+          memcpy(gu + half, swap_scratch, half * sizeof(float));
         }
       }
 #endif
       if (ent.gu_code_id == (uint8_t)INK_SK_SF4) {
         size_t half = (size_t)INK_EXPERT_INTER * (size_t)INK_HIDDEN;
-#ifndef INK_FREESTANDING
-        if (!getenv("INK_MOE_NO_SF4_SWAP"))
-#endif
-        {
-          float *tmp = (float *)malloc(half * sizeof(float));
-          if (tmp) {
-            memcpy(tmp, gu, half * sizeof(float));
+        if (!MOE_NO_SF4_SWAP) {
+          static float *swap_scratch;
+          static size_t swap_n;
+          if (!swap_scratch || swap_n < half) {
+            free(swap_scratch);
+            swap_scratch = (float *)malloc(half * sizeof(float));
+            swap_n = swap_scratch ? half : 0;
+          }
+          if (swap_scratch) {
+            memcpy(swap_scratch, gu, half * sizeof(float));
             memcpy(gu, gu + half, half * sizeof(float));
-            memcpy(gu + half, tmp, half * sizeof(float));
-            free(tmp);
+            memcpy(gu + half, swap_scratch, half * sizeof(float));
           }
         }
-#ifndef INK_FREESTANDING
-        if (getenv("INK_MOE_SF4_INTERLEAVE")) {
+        if (MOE_SF4_INTERLEAVE) {
           float *tmp = (float *)malloc(2 * half * sizeof(float));
           int ii;
           if (tmp) {
@@ -382,9 +547,7 @@ static int moe_layer_from_pack(const ink_pack *pack, const char *man,
             free(tmp);
           }
         }
-#endif
-#ifndef INK_FREESTANDING
-        if (getenv("INK_MOE_SF4_TRANSPOSE")) {
+        if (MOE_SF4_TRANSPOSE) {
           /* Interpret stored gu as [hidden, 2*inter] -> [2*inter, hidden]. */
           size_t rows = (size_t)(2 * INK_EXPERT_INTER);
           size_t cols = (size_t)INK_HIDDEN;
@@ -409,7 +572,7 @@ static int moe_layer_from_pack(const ink_pack *pack, const char *man,
             free(tmp);
           }
         }
-        if (getenv("INK_MOE_SF4_TRANSPOSE_DN")) {
+        if (MOE_SF4_TR_DN) {
           size_t rows = (size_t)INK_HIDDEN;
           size_t cols = (size_t)INK_EXPERT_INTER;
           size_t r, c;
@@ -422,7 +585,7 @@ static int moe_layer_from_pack(const ink_pack *pack, const char *man,
             free(tmp);
           }
         }
-        if (getenv("INK_MOE_SF4_TRANSPOSE_GU")) {
+        if (MOE_SF4_TR_GU) {
           size_t rows = (size_t)(2 * INK_EXPERT_INTER);
           size_t cols = (size_t)INK_HIDDEN;
           size_t r, c;
@@ -435,40 +598,46 @@ static int moe_layer_from_pack(const ink_pack *pack, const char *man,
             free(tmp);
           }
         }
-#endif
       }
-      if (0)
-        ;
-#ifndef INK_FREESTANDING
-      else if (getenv("INK_MOE_SF4_SWIGLU") && ent.gu_code_id == (uint8_t)INK_SK_SF4)
+      if (MOE_SF4_SWIGLU && ent.gu_code_id == (uint8_t)INK_SK_SF4)
         ink_expert_swiglu(x_gu, INK_HIDDEN, INK_EXPERT_INTER, gu, dn, w, moe_y);
-      else if (getenv("INK_MOE_SK_SWIGLU") && (ent.gu_code_id == (uint8_t)INK_SK_S3_K ||
-               ent.gu_code_id == (uint8_t)INK_SK_S4_K || ent.gu_code_id == (uint8_t)INK_SK_S5_K))
+      else if (MOE_SK_SWIGLU && sk)
         ink_expert_swiglu(x_gu, INK_HIDDEN, INK_EXPERT_INTER, gu, dn, w, moe_y);
-#endif
       else {
-        float gcap = 4.0f, ucap = 25.0f;
-#ifndef INK_FREESTANDING
-        const char *gc = getenv("INK_SITU_GATE_CAP");
-        const char *uc = getenv("INK_SITU_UP_CAP");
-        if (gc && gc[0]) gcap = (float)atof(gc);
-        if (uc && uc[0]) ucap = (float)atof(uc);
-#endif
-        ink_expert_situ(x_gu, INK_HIDDEN, INK_EXPERT_INTER, gu, dn, w, gcap, ucap,
-                        moe_y);
+        ink_expert_situ(x_gu, INK_HIDDEN, INK_EXPERT_INTER, gu, dn, w,
+                        MOE_SITU_GCAP, MOE_SITU_UCAP, moe_y);
       }
     }
   }
   rc = 0;
 
 done:
-  /* Reverse alloc order — freestanding ink_fs_free is LIFO bump-only. */
+  /* Reverse alloc order — freestanding ink_fs_free is LIFO bump-only.
+   * rank_map ents are process-cached (ensure_rank_ents); do not free here. */
   free(dn);
   free(gu);
   free(logits);
-  free(ents);
   return rc;
 }
+
+#undef MOE_SF4_ONLY
+#undef MOE_SKIP_SF4
+#undef MOE_NO_SF4_FWHT
+#undef MOE_NO_SK_FWHT
+#undef MOE_FORCE_FWHT
+#undef MOE_NO_SF4_SWAP
+#undef MOE_SF4_INTERLEAVE
+#undef MOE_SF4_TRANSPOSE
+#undef MOE_SF4_TR_DN
+#undef MOE_SF4_TR_GU
+#undef MOE_SF4_SWIGLU
+#undef MOE_SK_SWIGLU
+#undef MOE_SK_SWAP
+#undef MOE_NO_SQ_XD
+#undef MOE_SCALE_MUL
+#undef MOE_SF4_W_MUL
+#undef MOE_SITU_GCAP
+#undef MOE_SITU_UCAP
 
 int ink_embed_token(const ink_pack *pack, const char *manifest_json, size_t man_n,
                     int token_id, float *x_out) {
@@ -569,11 +738,15 @@ static void hidden_sconv_res(const float *w, float *x, float *state, float *tmp)
     return;
 #ifndef INK_FREESTANDING
   {
-    const char *m = getenv("INK_SCONV_MODE");
-    if (m && m[0])
-      mode = atoi(m);
-    if (getenv("INK_SCONV_NOSCALE"))
-      scale = 1.0f;
+    static int cached_mode = -1;
+    static float cached_scale = -1.0f;
+    if (cached_mode < 0) {
+      const char *m = getenv("INK_SCONV_MODE");
+      cached_mode = (m && m[0]) ? atoi(m) : 0;
+      cached_scale = getenv("INK_SCONV_NOSCALE") ? 1.0f : INK_SCONV_SCALE;
+    }
+    mode = cached_mode;
+    scale = cached_scale;
   }
 #endif
   ink_sconv_step(w, INK_HIDDEN, x, state, tmp);
@@ -612,13 +785,10 @@ static float ink_tanhf(float x) {
 
 static void f32_gemv(const float *W, int rows, int cols, const float *x,
                      float *y) {
-  int r, c;
+  int r;
   for (r = 0; r < rows; r++) {
-    float a = 0.0f;
     const float *row = W + (size_t)r * (size_t)cols;
-    for (c = 0; c < cols; c++)
-      a += row[c] * x[c];
-    y[r] = a;
+    y[r] = ink_dot_f32(row, x, (size_t)cols);
   }
 }
 
@@ -724,34 +894,50 @@ static int gemv_q_or_bf16(const uint8_t *W, size_t bytes, int rows, int cols,
 }
 
 /* Global-layer dynamic K/V short conv: static_w[4,C] + dyn taps per KV head.
- * Default (empirically best @32): tap3=current + dyn tap-major (same index).
- * Ablations:
- *   INK_DYN_SCONV_HF     — lag0=curr both, head-major dyn
- *   INK_DYN_SCONV_HYBRID — static ggml (tap3=curr) + dyn head-major lag0=curr
- *   INK_DYN_SCONV_LLAMA  — static ggml + dyn tap-major lag0=curr (quartz/llama
- *                          math if weight_proj rows are lag-major)
- *   INK_DYN_SCONV_LAG0   — lag0=curr both, dyn tap-major */
+ * Quartz: (u+conv)/sqrt(9) with dyn; static [4,C] oldest-first (tap3=curr);
+ * dyn from weight_proj is head-major [h][lag] with lag0=curr.
+ *
+ * Default = hybrid (ggml static + head-major dyn). Legacy tap-major dyn
+ * destroyed K heads 2/3/7 vs Strata at L5 pos0 (corr 0.85→negative).
+ * Ablations (host):
+ *   INK_DYN_SCONV_OLD    — legacy tap-major dyn (pre-fix)
+ *   INK_DYN_SCONV_HF     — lag0=curr on static too + head-major dyn
+ *   INK_DYN_SCONV_HYBRID — explicit alias of default
+ *   INK_DYN_SCONV_LLAMA  — ggml static + dyn tap-major
+ *   INK_DYN_SCONV_LAG0   — lag0=curr static + dyn tap-major */
 static void kv_sconv_dynamic(const float *static_w, const float *dyn32,
                              float *x, float *state, float *tmp) {
   int c, lag, h;
   const float inv = 1.0f / 3.0f; /* 1/sqrt(2*4+1) */
-  int mode = 0; /* 0 old, 1 hf, 2 hybrid, 3 llama, 4 lag0-tap */
+  int mode = 2; /* default hybrid */
   if (!static_w || !dyn32 || !x || !state || !tmp)
     return;
 #ifndef INK_FREESTANDING
-  if (getenv("INK_DYN_SCONV_HF"))
-    mode = 1;
-  else if (getenv("INK_DYN_SCONV_HYBRID"))
-    mode = 2;
-  else if (getenv("INK_DYN_SCONV_LLAMA"))
-    mode = 3;
-  else if (getenv("INK_DYN_SCONV_LAG0"))
-    mode = 4;
+  /* Ablation mode once (was: getenv every c×token×layer). */
+  {
+    static int cached = -1;
+    if (cached < 0) {
+      if (getenv("INK_DYN_SCONV_OLD"))
+        cached = 0;
+      else if (getenv("INK_DYN_SCONV_HF"))
+        cached = 1;
+      else if (getenv("INK_DYN_SCONV_HYBRID"))
+        cached = 2;
+      else if (getenv("INK_DYN_SCONV_LLAMA"))
+        cached = 3;
+      else if (getenv("INK_DYN_SCONV_LAG0"))
+        cached = 4;
+      else
+        cached = 2;
+    }
+    mode = cached;
+  }
 #endif
   for (c = 0; c < INK_KV_DIM; c++) {
     float acc = 0.0f;
     h = c / INK_HEAD_DIM;
     if (mode == 0) {
+      /* Legacy: dyn tap-major (NO-GO vs Strata K at pos0). */
       int t;
       for (t = 0; t < 3; t++) {
         float wt = static_w[(size_t)t * INK_KV_DIM + c] +
@@ -774,13 +960,13 @@ static void kv_sconv_dynamic(const float *static_w, const float *dyn32,
           st = lag; /* HF: static also lag0=curr */
           dwt = dyn32[(size_t)h * INK_SCONV_TAPS + lag];
         } else if (mode == 2) {
-          st = 3 - lag; /* ggml static */
+          st = 3 - lag; /* ggml/quartz static, tap3=curr */
           dwt = dyn32[(size_t)h * INK_SCONV_TAPS + lag];
         } else if (mode == 3) {
-          st = 3 - lag; /* ggml static */
-          dwt = dyn32[lag * INK_N_HEAD_KV + h]; /* tap-major lag0=curr */
+          st = 3 - lag;
+          dwt = dyn32[lag * INK_N_HEAD_KV + h];
         } else {
-          st = lag; /* lag0 static */
+          st = lag;
           dwt = dyn32[lag * INK_N_HEAD_KV + h];
         }
         acc += (static_w[(size_t)st * INK_KV_DIM + c] + dwt) * src;
@@ -1798,24 +1984,22 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
                     }
                   }
 #endif
+                  {
+                    int do_clamp = 1;
+#ifndef INK_FREESTANDING
+                    /* Host: INK_NO_ATTN_CLAMP disables ±50 rail (absent HF/quartz). */
+                    if (getenv("INK_NO_ATTN_CLAMP"))
+                      do_clamp = 0;
+#endif
                   for (i = 0; i < INK_HIDDEN; i++) {
                     float a = attn_h[i];
                     if (!ink_isfinitef(a))
                       a = 0.0f;
-                    else {
-                      /* ±50 rail: not in HF/quartz. Helps @32/@135; hurts @8
-                       * (~10→13). Host: INK_NO_ATTN_CLAMP disables. */
-                      int do_clamp = 1;
-#ifndef INK_FREESTANDING
-                      if (getenv("INK_NO_ATTN_CLAMP"))
-                        do_clamp = 0;
-#endif
-                      if (do_clamp) {
-                        if (a > 50.0f)
-                          a = 50.0f;
-                        else if (a < -50.0f)
-                          a = -50.0f;
-                      }
+                    else if (do_clamp) {
+                      if (a > 50.0f)
+                        a = 50.0f;
+                      else if (a < -50.0f)
+                        a = -50.0f;
                     }
 #ifndef INK_FREESTANDING
                     if (fresh && layer >= INK_CODA_BEGIN &&
@@ -1825,6 +2009,7 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
 #endif
                       x[i] = fresh ? a : (inp_sa[i] + a);
                   }
+                  } /* do_clamp scope */
                 }
                 st->layers_with_attn++;
                 did_attn = 1;

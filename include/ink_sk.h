@@ -76,6 +76,27 @@ void ink_fwht64_f32(const float *in, float *out, size_t n);
 int ink_sf4_dequant(const uint8_t *blocks, size_t bytes, float amax, float denom,
                     float *out, size_t n_weights);
 
+/* Dot SF4 row (n_weights % 64 == 0) with x[0..n_weights) without materializing the row. */
+float ink_sf4_dot(const uint8_t *blocks, size_t n_weights, float amax, float denom,
+                  const float *x);
+
+/* Fused SF4 expert: on-disk gu is up||gate. No full FP32 gu/dn buffers. */
+int ink_sf4_expert_situ(const uint8_t *gu_blocks, size_t gu_bytes,
+                        const uint8_t *dn_blocks, size_t dn_bytes, float amax_gu,
+                        float denom_gu, float amax_dn, float denom_dn,
+                        const float *x, int hidden, int inter, float scale,
+                        float gate_cap, float up_cap, float *y_accum);
+
+/* Dot S*_K weights [start, start+n) (flat) with x[0..n); handles partial superblocks. */
+float ink_sk_dot(const uint8_t *raw, ink_sk_code code, size_t start, size_t n,
+                 const float *x);
+
+/* Fused S3/S4/S5_K expert: gu is gate||up; sq_xd_dn[inter] fp16 prefix on body. */
+int ink_sk_expert_situ(const uint8_t *body, size_t body_n, ink_sk_code gu_c,
+                       ink_sk_code dn_c, const float *x, int hidden, int inter,
+                       float scale, float gate_cap, float up_cap, int apply_sq_xd,
+                       float *y_accum);
+
 float ink_fp16_to_f32(uint16_t h);
 
 #ifdef __cplusplus

@@ -28,6 +28,29 @@ int ink_attn_gqa_ex(const float *q, int n_q, const ink_kv_slot *slot, int window
     return -1;
 
   scale = 1.0f / ink_sqrtf((float)INK_HEAD_DIM);
+#ifndef INK_FREESTANDING
+  /* Ablation: INK_ATTN_SCALE=inv_sqrt|inv_d|float — HF uses 1/d after q/k RMS;
+   * SQ-15 pack/flint use 1/√d. Do not land inv_d without Strata match. */
+  {
+    static int scale_cached;
+    static float scale_override;
+    if (!scale_cached) {
+      const char *as = getenv("INK_ATTN_SCALE");
+      scale_override = 0.0f;
+      if (as && as[0]) {
+        if (!strcmp(as, "inv_d") || !strcmp(as, "1/d") || !strcmp(as, "hf"))
+          scale_override = 1.0f / (float)INK_HEAD_DIM;
+        else if (!strcmp(as, "inv_sqrt") || !strcmp(as, "1/sqrt"))
+          scale_override = 1.0f / ink_sqrtf((float)INK_HEAD_DIM);
+        else
+          scale_override = (float)atof(as);
+      }
+      scale_cached = 1;
+    }
+    if (scale_override > 0.0f)
+      scale = scale_override;
+  }
+#endif
   t1 = slot->n;
   t0 = 0;
   if (window > 0 && t1 > window)
@@ -40,15 +63,28 @@ int ink_attn_gqa_ex(const float *q, int n_q, const ink_kv_slot *slot, int window
     float *y_tok = y + (size_t)iq * INK_Q_DIM;
     int q_pos = pos + iq;
 
+#ifndef INK_FREESTANDING
+    /* Host ablation flags — once per process (was: every query token). */
+    static int flags_cached, gqa_inter, sink_sub, rel_xp;
+    if (!flags_cached) {
+      gqa_inter = getenv("INK_GQA_INTERLEAVED") != NULL;
+      /* Quartz/llama: score = qk+rel - sink_logit, extra softmax logit = 0.
+       * Default: equivalent form score=qk+rel, extra=sink. */
+      sink_sub = getenv("INK_SINK_SUB") != NULL;
+      /* SQ-15 pack rel_logits_proj.proj is [16,1024]=[d_rel,extent] — default OK.
+       * INK_REL_TRANSPOSE = [extent,d_rel] (GGUF orientation). */
+      rel_xp = getenv("INK_REL_TRANSPOSE") != NULL;
+      flags_cached = 1;
+    }
+#else
+    int gqa_inter = 0;
+    int sink_sub = 0;
+    int rel_xp = 0;
+#endif
     for (h = 0; h < INK_N_HEAD_Q; h++) {
       /* GQA: contiguous Q heads share a KV head (not interleaved %). */
-      int kv_h;
-#ifndef INK_FREESTANDING
-      if (getenv("INK_GQA_INTERLEAVED"))
-        kv_h = h % INK_N_HEAD_KV;
-      else
-#endif
-        kv_h = h / (INK_N_HEAD_Q / INK_N_HEAD_KV);
+      int kv_h = gqa_inter ? (h % INK_N_HEAD_KV)
+                           : (h / (INK_N_HEAD_Q / INK_N_HEAD_KV));
       const float *qh = q_tok + (size_t)h * INK_HEAD_DIM;
       float scores[4097]; /* n_att + optional sink */
       float max_s, sum;
@@ -62,13 +98,6 @@ int ink_attn_gqa_ex(const float *q, int n_q, const ink_kv_slot *slot, int window
         return -2;
 
       max_s = -INFINITY;
-#ifndef INK_FREESTANDING
-      /* Quartz/llama: score = qk+rel - sink_logit, extra softmax logit = 0.
-       * Default: equivalent form score=qk+rel, extra=sink. */
-      int sink_sub = getenv("INK_SINK_SUB") != NULL;
-#else
-      int sink_sub = 0;
-#endif
       for (t = t0; t < t1; t++) {
         const float *kh =
             slot->k + (size_t)t * INK_KV_DIM + (size_t)kv_h * INK_HEAD_DIM;
@@ -81,15 +110,10 @@ int ink_attn_gqa_ex(const float *q, int n_q, const ink_kv_slot *slot, int window
           dist = q_pos - t;
           if (dist >= 0 && dist < INK_REL_EXTENT) {
             float b = 0.0f;
-#ifndef INK_FREESTANDING
-            int xp = getenv("INK_REL_TRANSPOSE") != NULL;
-#else
-            int xp = 0;
-#endif
             for (d = 0; d < INK_D_REL; d++)
               b += rh[d] *
-                   (xp ? rel_proj[(size_t)dist * INK_D_REL + (size_t)d]
-                       : rel_proj[(size_t)d * INK_REL_EXTENT + (size_t)dist]);
+                   (rel_xp ? rel_proj[(size_t)dist * INK_D_REL + (size_t)d]
+                           : rel_proj[(size_t)d * INK_REL_EXTENT + (size_t)dist]);
             s += b;
           }
         }

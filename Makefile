@@ -4,7 +4,9 @@ ROOT := $(abspath .)
 SPIKE := /home/jeff/Work/inkling-abi-spike
 
 INCLUDES := -Iinclude -Iboot
-HOST_CFLAGS := -O2 -Wall -Wextra -std=c11 -D_POSIX_C_SOURCE=200809L $(INCLUDES)
+# Host harness: -O3/native for ablate speed (guest stays -O2 freestanding).
+HOST_CFLAGS := -O3 -march=native -fopenmp -Wall -Wextra -std=c11 -D_POSIX_C_SOURCE=200809L $(INCLUDES)
+HOST_LIBS := -lm -fopenmp
 GUEST_CFLAGS := -O2 -Wall -Wextra -std=c11 -ffreestanding -fno-stack-protector \
 	-fno-pic -mno-red-zone -m64 -DINK_FREESTANDING -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 \
 	-fno-builtin $(INCLUDES)
@@ -178,7 +180,7 @@ gateway-prove: elf
 
 build/ablate_host: tests/ablate_host.c $(HOST_LIB) include/*.h
 	mkdir -p build
-	$(CC) $(HOST_CFLAGS) -o $@ tests/ablate_host.c $(HOST_LIB) -lm
+	$(CC) $(HOST_CFLAGS) -o $@ tests/ablate_host.c $(HOST_LIB) $(HOST_LIBS)
 
 ablate: build/ablate_host
 	./build/ablate_host --n=8 --ids=fixtures/refs/prompt_n8.ids

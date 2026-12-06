@@ -7,47 +7,196 @@ Harness host : `build/ablate_host` · pack `nvdimm/sq15-aligned.strata` · ids `
 Par défaut : probes seuls (2140/220/82/63/24529) — pas de scan vocab. `INK_DUMP_TOP=1` pour top-32 complet (lent).  
 Timing host approx : SKIP_MOE @135 ≈ 80 s ; FULL MoE @8 ≈ 3 min ; @32 ≈ 10–15 min ; @80 ≈ 40 min ; @135 ≈ 1–2 h.
 
-## Handoff (2026-12-06) — état + suite
+## Point d’étape (2026-12-06) — croisement audit externe
 
-**Baseline FULL MoE** (best toujours ≠2140) : @8 2140=**10.04** gap≈15.5 ; @32 **15.27** (best 63) ; @80 **18.06** gap≈6.75 ; @135 **18.56** gap≈8.27 (best **220**).
+**Baseline FULL MoE** (best ≠2140) : @8 2140=**10.04** gap≈15.5 ; @32 **15.27** (best 63) ; @80 **18.06** gap≈**6.75** ; @135 **18.56** gap≈**8.27** (best **220**).
 
-### Clos (ne pas relancer)
+**Discipline** : HF/HYBRID clos → runs `@135` morts **tués** (no burn CPU).  
+`docs/magnitude-quality/` : **pas encore dans ce clone** (`origin/main` sans ce path) — à pull/sync dès dispo ; en attendant croisement sur manifeste SQ-15 + code.
+
+### Suspects pos=0 (audit) vs manifeste SQ-15 — **vérifiés**
+
+| Suspect | Manifeste / config | Code défaut | Verdict |
+| --- | --- | --- | --- |
+| (a) sconv local `[C,4]` vs `[4,C]` | L0 `*.weight` **`[C,1,4]`≡[C,4]** ; L5 `static_w` **`[4,C]`** | `ink_sconv_step`=[C,4] tap3=curr ; `kv_sconv_dynamic`=[4,C] | **Layouts OK** (deux formes selon tenseur) |
+| (b) `rel_logits_proj.proj` | **`[16,1024]`** = `[d_rel, extent]` | `rel[d*1024+dist]` (sans `INK_REL_TRANSPOSE`) | **OK pour SQ-15** ; TRANSPOSE = orientation GGUF |
+| (c) `route_scale` | `text_config.route_scale` = **8.0** | `ink_router_topk_sigmoid_ex(..., 8.0f)` | **OK** (match meta) |
+
+→ Ces 3 ne cassent **pas** pos=0 sur ce pack. Rester sur : **denom 4032**, clamp ±50, IDs prompt, MoE SF4 / résiduel L0–4 en **spec pure**.
+
+### Harnais (étape 1) — en cours
+
+- `rank_map` : parse **une fois / pack** (`ensure_rank_ents`).
+- `getenv` hors boucles chaudes (sconv / GQA-rel / SF4 nibble / clamp) + **sconv/GQA/MoE flags once/process**.
+- `ink_trunk_find` : cache hash 2048 + **warm eager** de tous les `"name"` au 1er pack.
+- Host `Makefile` : `-O3 -march=native` **`-fopenmp`**.
+- **SF4 fused** `ink_sf4_expert_situ` : dequant×dot sans matérialiser gu/dn (~30 Mo) ni swap malloc (layout up\|\|gate).
+- **S\*_K fused** `ink_sk_expert_situ` : `ink_sk_dot` flat (superblocs partiels OK pour `dn` rows 1152∤256) + `sq_xd` sur mid. gu/dn FP32 **lazy** (jamais alloués sur chemin fused).
+- OpenMP : dequant + fused mid/down (`OMP_NUM_THREADS=8`).
+- **SIMD host** (`ink_dot_f32` AVX512/FMA) sur dots fused + `ink_expert_situ` + `f32_gemv` ; Q8/BF16 gemv AVX2 ; table E2M1 SF4.
+- Smoke FULL OLD : @1 ≈**0.30 s** ; @8 2140≈**10.040** **2.2 s** ; @32 2140=**15.270** best=63 **10.3 s** (était 10–15 **min**) → **×60–90** vs banc lent.
+- **Interdit** : 2ᵉ `strata-inkling` / `--dump-ref --native` host tant que Docker Strata tourne (OOM 2026-12-06, pic 15.9 Go).
+- Critère @135 FULL &lt; ~3–5 min : **probable** (proj. ~40–90 s). Harnais étape 1 **largement OK** pour enchaîner L0→L5p0.
+
+### L5 **pos=0** vs Strata `V[0]`/`K[0]` (FULL MoE, tok0 threejs)
+
+Raccourci audit : mono-token (KV len=1, sconv state nul). Dumps `/tmp/fs1_*` · `INK_DUMP_ATTN_TENSORS=0`.
+
+| config | K↔ST0 | V_pre↔ST0 | V↔ST0 | note |
+| --- | ---: | ---: | ---: | --- |
+| FULL (4032+clamp) | 0.467 | **0.693** | 0.527 | ≫ last-pos V_pre~0.28 |
+| SKIP_MOE | 0.459 | **0.701** | 0.506 | MoE L0–4 **pas** la cause pos0 |
+| spec pure 2688+noclamp | 0.477 | 0.694 | 0.554 | tenseurs ≈FULL ; logits n=1 cassés |
+| SKIP_KV_SCONV_LOCAL | 0.503 | 0.560 | 0.373 | pire |
+| SKIP_ATTN_SCONV | 0.384 | 0.241 | 0.226 | pire |
+
+→ **Bug mono-token réel** (V_pre plafonne ~0.70, pas >0.98) **et** dérive inter-token (0.70→0.28).  
+MoE / denom / clamp / skip-sconv local **ne** ferment **pas** le gap pos0.  
+`Wv@inv≡v_pre` digit-perfect ; écart = **contenu `cur`/in_*** après L0–L4 attn (+mlp_sconv), pas packing.
+
+Embed tok `200002` → `embed_norm` ↔ L0 `cur` / `attn_norm` ↔ `inq` : **digit-perfect**.  
+Skip attn L0..L4 unitaire : **aucun** ne remonte V_pre vers 0.98 (sa0 pire 0.37 ; sa4≈full).  
+⇒ Bug dans le **chemin attn local commun** (scores/GQA/rel/sink/O/sconv/gate) vs Strata — pas l’embed, pas le MoE pos0.
+
+### Dyn kv_sconv L5 pos0 — **cause K** (2026-12-06)
+
+`k_pre = Wk@in_k` : per-head ↔ Strata **0.70–0.95**.  
+Après **dyn sconv mode old** (tap-major) : têtes **2/3/7** → corr **négative** (K total 0.47).
+
+| mode | K↔ST0 | V↔ST0 | @8 2140 |
+| --- | ---: | ---: | ---: |
+| old (legacy) | 0.467 | 0.527 | 10.04 |
+| **hybrid** (ggml static + dyn **head-major**) | **0.753** | **0.670** | **10.20** |
+| HF (static lag0=curr + head-major) | **0.936** | **0.889** | **6.45** NO-GO |
+| lag0 | 0.920 | 0.767 | 1.46 NO-GO |
+
+Ref quartz (`gfx906-quartz/docs/inkling2.md`) : static `[4,C]` oldest-first ; dyn taps per head ; `/sqrt(9)` avec dyn.  
+**Défaut libink** passé à **hybrid** (`INK_DYN_SCONV_OLD=1` pour legacy). HF reste meilleur vs Strata K/V mais false-friend ranking.  
+V_pre pos0 reste **0.693** (amont `cur`) — sconv dyn ne le change pas (HF/hybrid/old : même V_pre ; seul V/K post-sconv bougent).  
+Ranking défaut hybrid : @8 **10.20** ; @32 **14.77** (base old 15.27) ; @80 **en cours** (threejs `--n=80` ; env-HYBRID déjà **19.80** gap pire que base 18.06).
+
+#### Bissect amont V_pre pos0 (n=1 FULL, hybrid défaut, ↔ Strata V0/K0)
+
+| config | V_pre | V | K | note |
+| --- | ---: | ---: | ---: | --- |
+| base | **0.693** | 0.670 | 0.753 | |
+| `SKIP_LAYERS=0..4` | 0.219 | 0.257 | 0.417 | identité embed → L5 **casse** |
+| `SKIP_MLP_SCONV` | 0.482 | 0.477 | 0.539 | mlp_sconv **nécessaire** |
+| `SKIP_MOE` / sm0–4 | ≈0.70 | ≈0.66 | ≈0.75 | MoE L0–4 **hors cause** pos0 |
+| `SKIP_ATTN_LAYER=0` / `SKIP_LAYER=0` | **0.365** / 0.397 | ~0.40 | ~0.42 | **L0 attn = porteur** du 0.69 |
+| sa1 / sa2 / sa3 / sa4 | 0.53 / 0.56 / 0.65 / 0.69 | — | — | L1–3 aident ; L4 ≈ neutre |
+| `SKIP_LAYER=4` | 0.692 | **0.710** | **0.772** | léger + V/K — **pas land** sans @8 |
+| `CTRL_MLP` / `NO_ATTN_CLAMP` | 0.693 | ≈0.67 | ≈0.75 | no-op pos0 |
+
+→ Plafond 0.69 = trajectoire **attn L0–3** (+ mlp_sconv) vs Strata, pas MoE/denom/clamp/dyn. L0≡flint digit-perfect ⇒ écart **algo/hyp** partagé FS/flint ≠ Strata. Suite : diff L0 vs quartz/HF (scores/GQA/rel/gate/O) ou signal Strata caché.
+
+#### Bissect L5p0 (2026-12-06 suite) — dumps + PTX Strata 0.1.73
+
+IDs : `prompt_n1` / `prompt_n135` tok0 = **200002** (threejs).  
+Dumps FULL n=1 `INK_DUMP_LOCAL` → `/tmp/fs_attn_L0{0..5}_p0_*` ; baseline **V_pre↔ST0 = 0.6933**, V=0.670, K=0.753 (hybrid défaut).  
+Sink L5p0 FS ↔ Strata sink last-pos : corr **0.95** (Ws@in_q partiellement aligné) alors que V_pre plafonne — écart surtout **in_v / cur** amont.
+
+| toggle | V_pre | V | K | note |
+| --- | ---: | ---: | ---: | --- |
+| base | **0.693** | 0.670 | 0.753 | |
+| `INK_ATTN_SCALE=inv_d` | 0.535 | 0.505 | 0.376 | **pire** |
+| `INK_SCONV_MODE=1` | **0.701** | 0.688 | 0.782 | +ε — **pas land** |
+| `SCONV_MODE=1`+`AQ3_PERM=201` | **0.704** | 0.707 | 0.786 | meilleur ε — **pas land** |
+| `L0_KEEP_RES` / `BLOCK_KEEP_RES` | 0.409 | 0.436 | 0.487 | **pire** @pos0 V_pre |
+| `SINK_SCALE=0/0.5/2` | 0.14 / 0.68 / 0.52 | — | — | sink scale≠1 casse |
+| AQ3 toutes perms | 0.693–0.696 | — | — | no-op utile |
+
+**PTX Strata `k_ink_flash_gqa` / `k_ink_post_qkv_fused` (engine 0.1.73)** : score **`1/√128`** (`0x3DB504F3`), sconv **`1/√5`**, clip **22.627**, rms eps **1e-6**, `attn_res` score **`rsqrt(H)`** — **aligné FS/flint**. Écarte définitivement HF `1/d` et un bug d’échelle GQA/sconv « évident ».
+
+Levier host ajouté : `INK_ATTN_SCALE=inv_sqrt|inv_d|<float>` (ablation only).
+
+#### HF `modeling_inkling` vs SQ-15 (2026-12-06) — **écart doc, pas levier pack**
+
+Transformers HF : `q_norm`/`k_norm` per-head + `scaling = 1/head_dim` (commentaire « RMS ⇒ 1/d »).  
+Pack SQ-15 : **`q_l2_clip.scale` / `rel_l2_clip`** seulement — **zéro** tenseur `q_norm`/`k_norm` ; `swa_head_dim=128` = full ; Strata binaire expose `l2_clip_f32` + sink.  
+FS/flint : L2-clip + `1/√d` — aligné pack **et** PTX Strata. **Ne pas** basculer sur HF `1/d`.
+
+Toggles L0/mix @n=1 (tous ≤ base sauf bruit) :
+
+| toggle | V_pre | note |
+| --- | ---: | --- |
+| `SKIP_SINK` | 0.14 | sink **critique** même @1 tok |
+| `SCONV_REVERSE` | 0.19 | |
+| `GQA_INTERLEAVED` | ≈0 | |
+| `SKIP_ATTN_SCONV_L0` | 0.58 | |
+| `SKIP_REL` / `SINK_SUB` / `SKIP_KV_SCONV_L0` | ≈0.69 | no-op utiles @1 |
+| `MIX_RAW_AQ` / `MIX_RAW` | 0.60 / 0.55 | pire |
+| `AQ3_SHARE` | 0.696 | +ε V→0.69 — pas land |
+| `ATTN_Q_NO_OFFSET` / `V_FROM_X` / denom 2688 | ≈0.69 | |
+
+### Verdict sur la piste dyn-sconv L17 (clôturée)
+
+| mode FULL | @8 2140/gap | @32 | @80 | @135 |
+| --- | --- | --- | --- | --- |
+| base | 10.04 / 15.46 | 15.27 / 13.32 | 18.06 / **6.75** | 18.56 / **8.27** |
+| `DYN_SCONV_HF` | **6.45 / 20.5** | 14.79 / 14.2 | 19.64 / **9.09** | 19.91 / **9.16** |
+| `DYN_SCONV_HYBRID` | 10.20 / 14.6 | 14.77 / 14.0 | 19.80 / **8.62** | @135 **tué** (piste close) |
+
+→ HF et HYBRID : sous SKIP ↑ corr V L17 Vmids ; sous FULL **gap pire @80+** (220 remonte plus que 2140). **Ne pas lander. Stop chase L17/dyn-sconv pour le flip.**
+
+Sous SKIP, collapse L17 V_pre→Vmids (0.24→0.09) est réel — mais **symptôme aval** d’un résiduel déjà faux.
+
+### Accord avec l’audit externe (garder)
+
+1. **Signal déjà cassé à L5p0** (avant loop/controllers/dyn-sconv) — nos mesures :
+   - SKIP @135 last : q↔ST **0.594**, V_pre **0.319**, V **0.363**, y **0.201**
+   - FULL @135 last : q **0.590**, V_pre **0.276** (MoE L0–4 **n’améliore pas** L5)
+   - L5 `in_v ≈ rmsnorm(cur)` (aq weight≈1 sur cur) ; LS `inv*`↔FS ≈**0.09**
+2. **Golden L0 multi-pos PASS = C ≡ flint Python** (mêmes hyp.) — **pas** C ≡ Strata. Confirmé.
+3. **False-friends** via probe2140 @8/@32 : ~25 documentés ; stop piloter le debug par gap 220−2140.
+4. **Hacks défaut production** à retirer du chemin « spec pure » avant parité :
+   - SF4 `denom` **2688→4032** (`ink_forward.c` ~138) — masque, pas math pack
+   - clamp attn ±50 (absent Strata/HF)
+   - `controllers.mlp` off par défaut
+5. **Banc trop lent** → ablations SKIP_MOE / court-n → contamination. `getenv` en boucles chaudes (`ink_sk.c` nibble, `ink_attn_extra`, `ink_attn` rel, clamp) + `ink_trunk_find` JSON à chaque tenseur + re-parse `rank_map` / déquant FP32 massif MoE : **priorité accélérer** avant nouvelle campagne corr.
+6. Comparer SKIP_MOE FS ↔ Strata FULL MoE = illusions (SA0 / L0_KEEP_RES).
+
+### Nuances / précisions (ne pas sur-interpréter l’audit)
+
+- Dump Strata L0 via probe : **toujours NO-GO** (visits full-attn only). Bissect L0–L5 doit passer par **pos=0** sur dumps existants + FULL MoE FS, pas un dump L0 Strata.
+- `strata_attn_v5/V.f32` = **135×1024** (toutes positions) ; `q.f32` = **1×3072** (last only). Raccourci audit « pos=0 » : **V/K row0** dispo ; q pos0 à re-dumper ou dériver autrement.
+- Codecs / unembed / Wv / Wq digit-perfect vs pack : **conservés** — le bug n’est pas packing BF16.
+- Objectif produit (top-1 2140 → Vite) et contrat 3 verdicts : **inchangés** ; `gateway-prove` **après** parité host.
+
+### Clos empirique (ne pas relancer)
 
 | Piste | Verdict |
 | --- | --- |
-| Dump Strata L0 via probe | **NO-GO** (visits = full-attn 5/11/17/23+loop seulement) |
-| FS L0 multi-pos vs flint | **PASS** digit-perfect — pas de bug cache/sconv FS |
-| `SKIP_ATTN_LAYER=0` / `L0_KEEP_RES` / `BLOCK_KEEP_RES` / skips sconv L0 | **false-friends** (↑q/V vs Strata, ranking NO-GO) |
-| `in_v` ablations (vinorm, aq share, mix_raw, …) | **NO-GO / false-friends** ; `Wv@in_v` digit-perfect |
-| L5 : écart V | = contenu **`cur`** amont (aq ignore bank) ; sconv L5 OK |
-| MoE `SKIP_MOE_LAYER=17` / scale L17 / skip L3 | **false-friends** multi-n |
-| `INK_DYN_SCONV_HF` FULL MoE multi-n | **false-friend** (casse @8 ; gap pire @80/@135) |
+| Dump Strata L0 probe | **NO-GO** |
+| FS L0 vs flint | PASS self-consistency ≠ Strata |
+| SA0 / L0_KEEP_RES / BLOCK_KEEP_RES / skips sconv L0 | false-friends |
+| in_v / aq / mix_raw / vinorm | NO-GO / false-friends ; Wv digit-perfect |
+| MoE skip/scale L17 / skip L3 | false-friends |
+| `DYN_SCONV_HF` / `HYBRID` (FULL multi-n) | false-friends (gap @80+) |
+| llama / lag0 dyn | ne réparent pas Vmids L17 |
 
-### Piste active — dyn kv_sconv L17
+### Plan réorienté (priorité)
 
-Collapse V L17 (@135 SKIP vs Strata `visits/v17`) : **V_pre≈0.24 → V_mids≈0.05–0.09**.  
-`SKIP_KV_SCONV` et `DYN_SCONV_HF` réparent Vmids sous SKIP ; HF toxique sous FULL → **ne pas lander**.  
-Code : `kv_sconv_dynamic` dans `libink/ink_forward.c` (modes 0 old / 1 HF / 2 HYBRID / 3 llama / 4 lag0).
+1. **Harness ×20–50** (avant tout nouveau sweep corr) : pré-index manifest + rank_map ; getenv→config once ; SF4 swap sans malloc ; dequant ligne ; `-O3 -march=native` (± OpenMP host). Critère : @135 FULL **&lt; ~3–5 min**, bits &lt;1e-5 vs avant.
+2. **Fermer L0→L5p0 FULL MoE**, corr&gt;0.98 vs Strata — **sans** toucher L17/probe2140 :
+   - IDs prompt 1:1 vs Strata (`tok_export` / BOS).
+   - Bissect **pos=0** (Strata `V[0]` / `K[0]` à v5 ; FS dump pos0 FULL) → mono-token vs inter-token.
+   - Mode **spec pure** : denom hdr **2688**, `INK_NO_ATTN_CLAMP`, tenter `CTRL_MLP` — vs ref HF/Quartz/Python jusqu’à match Strata.
+3. Puis seulement L6–L17 / coda / controllers / kv_sconv layout → flip 2140 + `INK_DUMP_TOP`.
+4. Purge getenv false-friends + guest ; **ensuite** `gateway-prove`.
 
-**Prochaine action (priorité)** :
-1. `INK_DYN_SCONV_HYBRID=1` — sous SKIP répare Vmids L17 (≈HF) ; @8 FULL **10.20 ≈ base** (≠ toxique HF 6.45). Multi-n FULL @32/@80/@135 **en cours**.
-2. Si HYBRID faux-ami : dig **mode old** (dyn tap-major vs head-major — llama/lag0 ne réparent pas Vmids ⇒ head-major est la clé corr V).
-3. Ne pas land false-friends. Objectif = flip top-1 **2140** @135 FULL.
-
-### Artefacts utiles (`/tmp`)
+### Artefacts `/tmp` utiles pour L5 pos0
 
 | Path | Contenu |
 | --- | --- |
-| `fs135_skip_moe/` | dumps L5+L17 @135 SKIP base |
-| `fs135_skipkv/` | idem + `SKIP_KV_SCONV` |
-| `fs135_dyn_hf/` | `DYN_SCONV_HF` @135 SKIP |
-| `fs135_full/` | L17 sous FULL MoE |
-| `strata_attn_v5/` | Strata V/q L5 (qp=134) |
-| `strata_visits/v17/` | Strata V/q visit17 |
-| `dyn_hf_multin.tsv` | ranking HF vs base FULL |
-| `moe_mid_sweep8.tsv` / `moe_l17_multin.tsv` | sweeps MoE |
+| `strata_attn_v5/{K,V}.f32` | 135×1024 — **row0 = pos0** |
+| `fs135_full/` | L5/L17 FULL last-pos |
+| `fs135_skip_moe/` | L5/L17 SKIP last-pos |
+| `dyn_hf_multin.tsv` / `dyn_hybrid_multin.tsv` | ranking false-friends dyn |
+| `moe_mid_sweep8.tsv` / `moe_l17_multin.tsv` | sweeps MoE clos |
 
-Dump type : `INK_SKIP_MOE=1 INK_DUMP_ATTN_TENSORS=134 INK_DUMP_ATTN_ALL=1 ./build/ablate_host --n=135 --ids=fixtures/tokenizer/prompt_threejs.ids` puis `cp /tmp/fs_attn_L17_p2_*.f32 …`.
+Dump last-pos (legacy) : `INK_DUMP_ATTN_TENSORS=134 INK_DUMP_ATTN_ALL=1` (± `INK_SKIP_MOE`).  
+**Besoin nouveau** : dump FS **pos=0** sous FULL MoE (et éventuellement série pos) pour corr vs `V[0]`.
 
 ## Défauts MoE (2026-12-02)
 
@@ -750,11 +899,10 @@ L17 vs Strata `visits/v17` (@135 SKIP) : **V_pre≈0.24 → V_mids≈0.05–0.09
 `lag0` / `llama` : **ne** réparent **pas** Vmids L17.  
 Suite immédiate : `INK_DYN_SCONV_HYBRID` (static ggml + dyn head-major) puis, si NO-GO, fixer le **mode old** — voir **Handoff** en tête de doc.
 
-## Ouvert
+## Ouvert (réorienté — voir Point d’étape)
 
-1. **Flip 2140** @135 FULL — gap baseline ~8.3 vs 220.
-2. **Dyn kv_sconv** — HYBRID multi-n + corr V L17 ; sinon patch mode old (pas land HF/skipkv global).
-3. L0 / keep_res / skips sconv L0 / MoE skip·scale L17·L3 / mix_raw_aq — **clos false-friends**.
-4. MLP controller après top-1.
-5. Smoke guest QEMU FWHT-SF4 + 4032.
-6. Préfixes courts : `strata_top1` TBD — voir [`VALIDATE.md`](VALIDATE.md).
+1. **Harness host ×20–50** (bloquant méthodologique).
+2. **L0→L5p0 FULL MoE** corr&gt;0.98 vs Strata (pos0 d’abord ; spec pure 2688 / no clamp).
+3. Puis loop/coda → flip **2140** ; `strata_top1` + `INK_DUMP_TOP`.
+4. Purge false-friends / getenv ; guest ; **puis** `gateway-prove`.
+5. ~~Dyn-sconv L17 / HF / HYBRID~~ — **clos** false-friends FULL.

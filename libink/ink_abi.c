@@ -5,6 +5,9 @@
 #include "ink_math.h"
 #include <string.h>
 #include <stdlib.h>
+#ifndef INK_FREESTANDING
+#include <omp.h>
+#endif
 
 #ifndef INFINITY
 #define INFINITY (__builtin_inff())
@@ -151,7 +154,7 @@ void ink_expert_situ(const float *x, int hidden, int inter,
                      const float *gate_up, const float *down, float scale,
                      float gate_cap, float up_cap, float *y_accum) {
   float mid[INK_EXPERT_INTER];
-  int i, j;
+  int i;
   if (!x || !gate_up || !down || !y_accum || hidden < 1 || inter < 1)
     return;
   if (inter > INK_EXPERT_INTER)
@@ -161,14 +164,14 @@ void ink_expert_situ(const float *x, int hidden, int inter,
   if (up_cap < 1e-3f)
     up_cap = 25.0f;
 
+#ifndef INK_FREESTANDING
+#pragma omp parallel for schedule(static)
+#endif
   for (i = 0; i < inter; i++) {
-    float g = 0.0f, u = 0.0f;
     const float *grow = gate_up + (size_t)i * (size_t)hidden;
     const float *urow = gate_up + (size_t)(i + inter) * (size_t)hidden;
-    for (j = 0; j < hidden; j++) {
-      g += grow[j] * x[j];
-      u += urow[j] * x[j];
-    }
+    float g = ink_dot_f32(grow, x, (size_t)hidden);
+    float u = ink_dot_f32(urow, x, (size_t)hidden);
     mid[i] = situ_act(g, u, gate_cap, up_cap);
   }
 
@@ -189,21 +192,21 @@ void ink_expert_situ(const float *x, int hidden, int inter,
         (void)z;
       }
     }
+#ifndef INK_FREESTANDING
+#pragma omp parallel for schedule(static)
+#endif
     for (i = 0; i < hidden; i++) {
-      float acc = 0.0f;
       const float *drow = down + (size_t)i * (size_t)inter;
-      for (j = 0; j < inter; j++)
-        acc += drow[j] * mh[j];
-      y_accum[i] += scale * acc;
+      y_accum[i] += scale * ink_dot_f32(drow, mh, (size_t)inter);
     }
   } else
 #endif
+#ifndef INK_FREESTANDING
+#pragma omp parallel for schedule(static)
+#endif
   for (i = 0; i < hidden; i++) {
-    float acc = 0.0f;
     const float *drow = down + (size_t)i * (size_t)inter;
-    for (j = 0; j < inter; j++)
-      acc += drow[j] * mid[j];
-    y_accum[i] += scale * acc;
+    y_accum[i] += scale * ink_dot_f32(drow, mid, (size_t)inter);
   }
 }
 
