@@ -904,18 +904,22 @@ static int gemv_q_or_bf16(const uint8_t *W, size_t bytes, int rows, int cols,
  *   INK_DYN_SCONV_HF     — lag0=curr on static too + head-major dyn
  *   INK_DYN_SCONV_HYBRID — explicit alias of default
  *   INK_DYN_SCONV_LLAMA  — ggml static + dyn tap-major
- *   INK_DYN_SCONV_LAG0   — lag0=curr static + dyn tap-major */
+ *   INK_DYN_SCONV_LAG0   — lag0=curr static + dyn tap-major
+ *   INK_DYN_SCONV_STATE_REV — with HF/hybrid/lag0: read state oldest-first
+ *       (lag1→state[0]) instead of newest-first (lag1→state[2]); diagnostic. */
 static void kv_sconv_dynamic(const float *static_w, const float *dyn32,
                              float *x, float *state, float *tmp) {
   int c, lag, h;
   const float inv = 1.0f / 3.0f; /* 1/sqrt(2*4+1) */
   int mode = 2; /* default hybrid */
+  int state_rev = 0;
   if (!static_w || !dyn32 || !x || !state || !tmp)
     return;
 #ifndef INK_FREESTANDING
   /* Ablation mode once (was: getenv every c×token×layer). */
   {
     static int cached = -1;
+    static int rev_cached = -1;
     if (cached < 0) {
       if (getenv("INK_DYN_SCONV_OLD"))
         cached = 0;
@@ -929,8 +933,10 @@ static void kv_sconv_dynamic(const float *static_w, const float *dyn32,
         cached = 4;
       else
         cached = 2;
+      rev_cached = getenv("INK_DYN_SCONV_STATE_REV") ? 1 : 0;
     }
     mode = cached;
+    state_rev = rev_cached;
   }
 #endif
   for (c = 0; c < INK_KV_DIM; c++) {
@@ -953,9 +959,13 @@ static void kv_sconv_dynamic(const float *static_w, const float *dyn32,
       for (lag = 0; lag < 4; lag++) {
         int st;
         float dwt;
-        float src =
-            (lag == 0) ? x[c]
-                       : state[(size_t)(3 - lag) * INK_KV_DIM + c];
+        float src;
+        if (lag == 0)
+          src = x[c];
+        else if (state_rev)
+          src = state[(size_t)(lag - 1) * INK_KV_DIM + c]; /* oldest-first */
+        else
+          src = state[(size_t)(3 - lag) * INK_KV_DIM + c]; /* newest-first */
         if (mode == 1) {
           st = lag; /* HF: static also lag0=curr */
           dwt = dyn32[(size_t)h * INK_SCONV_TAPS + lag];
@@ -1547,6 +1557,22 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
       }
     }
     memcpy(xn, in_q, (size_t)INK_HIDDEN * sizeof(float));
+#ifndef INK_FREESTANDING
+    /* L5 series: residual cur + post-norm in_v (amont of Wv). */
+    if (layer == 5 && pass == 0 && getenv("INK_DUMP_L5_KV_SERIES")) {
+      FILE *f;
+      f = fopen("/tmp/fs_l5_series_cur.f32", pos == 0 ? "wb" : "ab");
+      if (f) {
+        fwrite(x, sizeof(float), (size_t)INK_HIDDEN, f);
+        fclose(f);
+      }
+      f = fopen("/tmp/fs_l5_series_inv.f32", pos == 0 ? "wb" : "ab");
+      if (f) {
+        fwrite(in_v, sizeof(float), (size_t)INK_HIDDEN, f);
+        fclose(f);
+      }
+    }
+#endif
 
     fmt_layer_tensor(name, sizeof(name), layer, "attn.rel_logits_proj.proj");
     wrel = (const float *)trunk_blob(pack, manifest_json, man_n, name, &n);
@@ -1592,6 +1618,20 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
             ink_bf16_gemv(wk, wk_n, INK_KV_DIM, INK_HIDDEN, in_k, k) == 0 &&
             ink_bf16_gemv(wv, wv_n, INK_KV_DIM, INK_HIDDEN, in_v, v) == 0) {
 #ifndef INK_FREESTANDING
+          /* L5 series: capture pre-sconv K/V before in-place dyn sconv. */
+          if (layer == 5 && pass == 0 && getenv("INK_DUMP_L5_KV_SERIES")) {
+            FILE *f;
+            f = fopen("/tmp/fs_l5_series_k_pre.f32", pos == 0 ? "wb" : "ab");
+            if (f) {
+              fwrite(k, sizeof(float), (size_t)INK_KV_DIM, f);
+              fclose(f);
+            }
+            f = fopen("/tmp/fs_l5_series_v_pre.f32", pos == 0 ? "wb" : "ab");
+            if (f) {
+              fwrite(v, sizeof(float), (size_t)INK_KV_DIM, f);
+              fclose(f);
+            }
+          }
           /* V bisect: gemv output before KV sconv / rms. */
           if (getenv("INK_DUMP_ATTN_TENSORS") && getenv("INK_DUMP_ATTN_ALL") &&
               atoi(getenv("INK_DUMP_ATTN_TENSORS")) == pos &&
@@ -2055,6 +2095,21 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
                   f = fopen("/tmp/fs_l0_series_inq.f32", pos == 0 ? "wb" : "ab");
                   if (f) {
                     fwrite(in_q, sizeof(float), (size_t)INK_HIDDEN, f);
+                    fclose(f);
+                  }
+                }
+                /* INK_DUMP_L5_KV_SERIES=1: append post-sconv/post-rms K,V @ L5p0.
+                 * Compare row-wise to /tmp/strata_attn_v5/{K,V}.f32 (135×1024). */
+                if (layer == 5 && pass == 0 && getenv("INK_DUMP_L5_KV_SERIES")) {
+                  FILE *f;
+                  f = fopen("/tmp/fs_l5_series_k.f32", pos == 0 ? "wb" : "ab");
+                  if (f) {
+                    fwrite(k, sizeof(float), (size_t)INK_KV_DIM, f);
+                    fclose(f);
+                  }
+                  f = fopen("/tmp/fs_l5_series_v.f32", pos == 0 ? "wb" : "ab");
+                  if (f) {
+                    fwrite(v, sizeof(float), (size_t)INK_KV_DIM, f);
                     fclose(f);
                   }
                 }

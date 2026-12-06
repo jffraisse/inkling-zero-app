@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Corr V_pre / V_mid / V_rms (FS) vs Strata V[-1] for mapped visits.
 
+WARNING: Strata V/K dumps are POST kv_sconv_dynamic + POST value_rms.
+V_pre↔ST_V is an apples-to-oranges ceiling (~0.69 even when V_pre is fine).
+Prefer V_rms/K (post) columns, or host/corr_l5_kv_series.py for pos curves.
+
 Expects dumps from:
   INK_SKIP_MOE=1 INK_DUMP_ATTN_TENSORS=134 INK_DUMP_ATTN_ALL=1 ./build/ablate_host --n=135 ...
 moved into FS_DIR (default /tmp/fs_vstage), and Strata raw dirs under /tmp/strata_visits + v5.

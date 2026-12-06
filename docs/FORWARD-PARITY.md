@@ -7,18 +7,128 @@ Harness host : `build/ablate_host` · pack `nvdimm/sq15-aligned.strata` · ids `
 Par défaut : probes seuls (2140/220/82/63/24529) — pas de scan vocab. `INK_DUMP_TOP=1` pour top-32 complet (lent).  
 Timing host approx : SKIP_MOE @135 ≈ 80 s ; FULL MoE @8 ≈ 3 min ; @32 ≈ 10–15 min ; @80 ≈ 40 min ; @135 ≈ 1–2 h.
 
-## Point d’étape (2026-12-06) — croisement audit externe
+## Point d’étape (2026-12-06 soir) — **biais V_pre corrigé**
+
+**Mesure fausse** : `corr_v_stages.py` / handoff comparaient FS **`V_pre`** (pré-`kv_sconv_dynamic`, pré-`value_rms`) à Strata **`V[0]`** (POST-sconv + POST-rms, cache KV, `--kv fp8`). Ce plafond **0.693** ne peut **pas** atteindre 0.98 même si `V_pre` est exact — V_pre est **identique** sous old/hybrid/HF.
+
+**Mesure juste** (n=1 FULL, spec pure 2688+`NO_ATTN_CLAMP`, ↔ ST `K[0]`/`V[0]` post) :
+
+| mode dyn | V_pre↔ST0 | **K_post↔ST0** | **V_post↔ST0** |
+| --- | ---: | ---: | ---: |
+| old | 0.694 | 0.477 | 0.554 |
+| hybrid (défaut libink) | 0.694 | 0.745 | 0.667 |
+| **HF** (`static_w` lag0=curr) | 0.694 | **0.933** | **0.887** |
+
+À pos=0 (state nul) la seule diff HF↔hybrid = **`static_w[0]` vs `[3]`** ⇒ pack SQ-15 `static_w` **`[4,C]` = lag0 current (HF)** ; les `*.weight` L0–4 `[C,1,4]` restent tap3=curr.  
+`DYN_SCONV_HF` avait été fermé sur gap logit @8/@80 (= false-friend tant que L6–L23 + hacks 4032/±50/`CTRL_MLP=0`). **Réouvrir HF pour la parité tenseurs.**
+
+Courbe L5p0 HF+spec (`INK_DUMP_L5_KV_SERIES`, n=32, vs `strata_attn_v5` rows) — script `host/corr_l5_kv_series.py` :
+
+| pos | K | V | K_pre | V_pre |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | **0.933** | **0.887** | 0.812 | **0.694** |
+| 1 | 0.849 | 0.716 | 0.656 | **0.476** |
+| 2 | 0.822 | 0.668 | 0.604 | 0.447 |
+| 4 | 0.796 | 0.648 | 0.649 | 0.411 |
+| 8 | 0.734 | 0.628 | 0.643 | 0.422 |
+| 16 | 0.780 | 0.493 | 0.607 | 0.398 |
+| 31 | 0.657 | 0.493 | 0.553 | 0.338 |
+
+### Bissect dérive multi-pos (soir suite)
+
+| ablation (sous HF+spec) | verdict |
+| --- | --- |
+| `STATE_REV` (lag1→state[0]) | **pire** pos1+ (K 0.85→0.73) — ordre state newest-first **OK** |
+| `SKIP_KV_SCONV` | casse pos0 (traj L0–4 changée) — pas le levier |
+| hybrid vs HF | même K_pre/V_pre ; seul post change — dérive **amont** L5 |
+| `SKIP_MOE` | pos0 **K 0.946 / V 0.909** (meilleur) ; V_pre pos1 **toujours** 0.48 — MoE hors cause drift |
+| `SKIP_ATTN_LAYER=0` | pos0 **casse** (K 0.68) ; late pos ↑ un peu — false-friend |
+| sa1 / sa2 | cassent pos0 ; sa3/sa4 ≈neutres |
+| `SKIP_MLP_SCONV` | pire partout |
+| `L0_KEEP_RES` | comme sa0 (casse pos0) |
+| heads HF pos0 | h2–4/6 ≈0.99 ; **h1/h5** V faibles (0.70/0.61) ; pos1 **h5 V=0.32** |
+
+→ **Pas un bug d’état lag `kv_sconv_dynamic`.** La chute pos0→pos1 est déjà dans **`V_pre`/`K_pre`** (= contenu `in_v`/`cur` après L0–4). L5 dyn HF reste le bon post-traitement.  
+n32 = préfixe n135 (tok0=200002, tok1=200004). fp8-age Strata écarté (pos0 serait le plus bruité, or c’est le meilleur).
+
+### Bissect L0–4 multi-token (soir+1)
+
+Sous HF+spec, courbe L5 (n=8/16) — **aucun** toggle local ne ferme la chute `V_pre` pos1 :
+
+| ablation | pos0 K/V | pos1 V_pre | note |
+| --- | ---: | ---: | --- |
+| base | 0.93/0.89 | 0.48 | |
+| `SKIP_KV_SCONV_LOCAL` | 0.75/0.72 | 0.31 | pire |
+| `SKIP_ATTN_SCONV_LOCAL` / `_L0` | ≪ | ≪ | pire |
+| `SCONV_REVERSE` | 0.55/0.26 | 0.22 | NO-GO |
+| `SCONV_STATE_FLIP` | ≡base | ≡base | math équivalente (no-op) |
+| `SCONV_MODE=1` | ≈base | ≈0.47 | +ε négligeable |
+| `SKIP_SINK` | 0.16/0.27 | — | sink requis dès pos0 |
+| `SKIP_REL` | 0.93/0.87 | 0.46 | n’explique pas le drift |
+| `SKIP_LAYERS=0..4` | 0.57/0.44 | — | L0–4 **nécessaires** au 0.93 |
+| `INK_ATTN_SCALE=inv_d` | 0.79/0.69 | 0.40 | pire |
+| `SKIP_MOE_LAYER=0..4` unitaire | ≈base | ≈0.48 | MoE unitaire hors cause |
+| `GQA_INTERLEAVED` | ~0.3 | — | NO-GO |
+
+L0 series (HF) : wipe `x≡h` digit-perfect ; `||x||` saute pos0→1 (7.7→13) — normal sous `x:=attn`.  
+Géométrie : ST_V se décorréle aussi de V0 (pos1 0.65, pos4 0.32) ; FS aussi — mais cross FS↔ST chute plus vite. **h5** V déjà 0.61@pos0 → 0.32@pos1 (tête malade).
+
+⇒ Écart **FS/flint ↔ Strata** sur la trajectoire locale multi-token, **sans levier getenv**. Besoin signal Strata amont (cur/in_v L5 multi-pos, ou L0) ou diff PTX SWA — pas un nouveau skip sconv.
+
+### Probe Strata amont (soir+2) — visit5 via Docker
+
+Binaire `strata-inkling` **0.1.73** : envs `STRATA_INK_ATTN_PROBE*` seulement. Dump raw = `q,K,V,sink,gate,rel,attn_out,out,mass…` — **pas** `in_v` / `cur` / `in_q` brut (NO-GO direct).
+
+Astuce **`MINCTX`** (first-fire, pas d’overwrite) : `DUMP_VISIT=5` + `MINCTX=N` → dump à **qp=N-1**, `L=N` (K/V = N×1024 + q/sink/gate last). Script : `host/strata_dump_visit5_minctx.sh`. Conteneur laissé en `DUMP_VISIT=5 MINCTX=1`.
+
+FS HF+spec ↔ Strata visit5 (first-fire) :
+
+| qp | K | V | q | sink |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | **0.933** | **0.887** | **0.888** | **0.982** |
+| 1 | 0.849 | 0.717 | 0.657 | 0.973 |
+| 2 | 0.821 | 0.667 | 0.692 | 0.962 |
+| 4 | 0.796 | 0.644 | 0.728 | 0.975 |
+| 8 | 0.735 | 0.629 | 0.687 | 0.955 |
+| 16 | 0.571 | 0.387 | 0.502 | 0.942 |
+
+→ **q pos0 ≈0.89** (loin du 0.59 last-pos). Sink reste ≥0.94. Chute amont visible sur **q** dès pos1 (0.89→0.66), parallèle à V_pre.  
+`in_v`/`cur` toujours absents du probe — proxy = q/sink + V_pre.  
+Cohérence dumps : rows 0–11 first-fire ≡ old `strata_attn_v5` (≥0.998) ; **diverge dès row12** vs dump de fin de préfill (à creuser ; pour qp≤8 les deux refs OK).
+
+### lstsq `in_q*` (soir+3) — memmap Wq/Ws, script `host/lstsq_inq_star.py`
+
+Préimage Strata : `inq* = lstsq([Wq; λ Ws], [q_ST; λ sink_ST])` (λ=80). Reconstruct `Wq@inq*↔q_ST≈0.95`, `Ws@inq*↔sink≈1.0`.
+
+| qp | q↔ST | inq↔inq* | cur↔inq* | best span bank+cur→rms |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 0.888 | **0.55–0.61** | 0.36–0.40 | **≤0.58** |
+| 1 | 0.657 | **0.36–0.40** | 0.24–0.26 | ≤0.42 |
+| 8 | 0.687 | **0.42** | 0.23 | — |
+
+FS `Wq@inq+clip≡q` digit-perfect. `inq*` **hors** span FS `{bank,cur,inq}` (mix α n’atteint pas 0.98).  
+⇒ Même à pos0 « joli » (K/V/q~0.9), le **`in_q` Strata n’est pas dans le résiduel FS** après L0–4. Confirme le gap prelude multi-token / contenu, pas un bug Wq. Last-pos historique inq↔*≈0.31 était le même phénomène empiré.
+
+Visit11 pos0 (DUMP_VISIT=11 MINCTX=1, HF+spec) : K **0.714** / V **0.357** / q **0.756** / sink **0.903** — déjà pire que L5p0 (surtout V). Le gap amont **s’aggrave** avant la loop.
+
+**Suite** : (1) signal L0 Strata ou PTX SWA (dump L0 NO-GO probe) ; (2) lstsq in_q* L11 ; (3) ne pas lander sur q=0.89 L5 pos0.
+
+Outils : `INK_DUMP_L5_KV_SERIES=1` ; `/tmp/strata_v5_minctx{N}/` ; `/tmp/strata_v11_minctx1/` ; `host/strata_dump_visit5_minctx.sh` ; `host/lstsq_inq_star.py`.
+
+---
+
+## Point d’étape (2026-12-06) — croisement audit externe *(historique ; V_pre biaisé)*
 
 **Baseline FULL MoE** (best ≠2140) : @8 2140=**10.04** gap≈15.5 ; @32 **15.27** (best 63) ; @80 **18.06** gap≈**6.75** ; @135 **18.56** gap≈**8.27** (best **220**).
 
-**Discipline** : HF/HYBRID clos → runs `@135` morts **tués** (no burn CPU).  
-`docs/magnitude-quality/` : **pas encore dans ce clone** (`origin/main` sans ce path) — à pull/sync dès dispo ; en attendant croisement sur manifeste SQ-15 + code.
+**Discipline (révisée soir)** : gap logit ne ferme **pas** HF pour la parité K/V ; juger corr tenseurs. Runs `@135` FULL toujours coûteux — préférer série n=32.  
+`docs/magnitude-quality/` : **pas encore dans ce clone** (`origin/main` sans ce path) — à pull/sync dès dispo.
 
 ### Suspects pos=0 (audit) vs manifeste SQ-15 — **vérifiés**
 
 | Suspect | Manifeste / config | Code défaut | Verdict |
 | --- | --- | --- | --- |
-| (a) sconv local `[C,4]` vs `[4,C]` | L0 `*.weight` **`[C,1,4]`≡[C,4]** ; L5 `static_w` **`[4,C]`** | `ink_sconv_step`=[C,4] tap3=curr ; `kv_sconv_dynamic`=[4,C] | **Layouts OK** (deux formes selon tenseur) |
+| (a) sconv local `[C,4]` vs `[4,C]` | L0 `*.weight` **`[C,1,4]`≡[C,4]** tap3=curr ; L5 `static_w` **`[4,C]`** lag0=curr (HF) | `ink_sconv_step` tap3=curr ; `kv_sconv_dynamic` mode HF pour static | **Deux conventions** ; défaut hybrid (tap3 static) **sous-aligne** K/V pos0 vs Strata |
 | (b) `rel_logits_proj.proj` | **`[16,1024]`** = `[d_rel, extent]` | `rel[d*1024+dist]` (sans `INK_REL_TRANSPOSE`) | **OK pour SQ-15** ; TRANSPOSE = orientation GGUF |
 | (c) `route_scale` | `text_config.route_scale` = **8.0** | `ink_router_topk_sigmoid_ex(..., 8.0f)` | **OK** (match meta) |
 
@@ -899,10 +1009,10 @@ L17 vs Strata `visits/v17` (@135 SKIP) : **V_pre≈0.24 → V_mids≈0.05–0.09
 `lag0` / `llama` : **ne** réparent **pas** Vmids L17.  
 Suite immédiate : `INK_DYN_SCONV_HYBRID` (static ggml + dyn head-major) puis, si NO-GO, fixer le **mode old** — voir **Handoff** en tête de doc.
 
-## Ouvert (réorienté — voir Point d’étape)
+## Ouvert (réorienté — voir Point d’étape soir)
 
-1. **Harness host ×20–50** (bloquant méthodologique).
-2. **L0→L5p0 FULL MoE** corr&gt;0.98 vs Strata (pos0 d’abord ; spec pure 2688 / no clamp).
-3. Puis loop/coda → flip **2140** ; `strata_top1` + `INK_DUMP_TOP`.
-4. Purge false-friends / getenv ; guest ; **puis** `gateway-prove`.
-5. ~~Dyn-sconv L17 / HF / HYBRID~~ — **clos** false-friends FULL.
+1. ~~Harness~~ **OK** (~10 s @32 FULL).
+2. **Signal Strata amont** (probe Docker) — skips L0–4 **épuisés** sans fermer V_pre pos1.
+3. Visits **v11→v17→v41→v47** en spec pure + HF, juger tenseurs (pas gap 220−2140).
+4. Puis flip **2140** / `INK_DUMP_TOP` ; purge getenv ; guest ; **`gateway-prove`**.
+5. Ranking HF @8/@80 reste mauvais — **ne pas lander** sur logits ; **garder** HF pour bissect K/V.
