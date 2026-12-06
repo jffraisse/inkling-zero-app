@@ -32,6 +32,17 @@
 | 2026-12-05 | `FULL_MOE=1` ablate-modes @1/@8 | **NO-GO land** | old meilleur 2140 ; hf/lag0/llama empirent — garder dyn-sconv **old** ; suite = bissect V |
 | 2026-12-05 | Bissect V @135 SKIP stages | **DOC** | V_pre≻V_mid sur L11/L17 (sconv casse) ; V_pre~0.3 → in_v/Wv ; `INK_SKIP_V_RMS` NO-GO @8 |
 | 2026-12-05 | in_v ablations + `MIX_RAW_AQ` multi-n | **NO-GO land** | raw_aq ↑@1/@8 ↓@32 ; V_pre L17p2 empiré ; vinorm/qn/ctrl_v false-friends |
+| 2026-12-05 | Golden `Wv@in_v` ≡ FS `v_pre` | **PASS** | BF16 `[KV,H]` digit-perfect (`max_abs≈3e-6`) ; Strata `V` = post-rms (L2/tête≈√128) |
+| 2026-12-05 | Dig `in_q`/`in_v` dumps + vs Strata | **DOC** | gemv OK ; FULL@135 n’↑ pas q/V_pre vs Strata (L17p2 V_pre 0.21) ; sink≈0.9 vs q≈0.45 ; `host/corr_in_qv.py` |
+| 2026-12-05 | Golden `attn_res` mix ≡ flint | **PASS** | bank+cur+aq → mixq/mixv digit-perfect ; RAW/no-offset FAIL ; bank_rev no-op |
+| 2026-12-05 | Golden embed→L5 bank + skip L0–4 | **PASS***/**DOC** | bank≡embed digit ; skip prelude n’↑ pas q↔Strata |
+| 2026-12-05 | Bissect `q` vs Strata (codec/clip/probe) | **PASS***/**DOC** | Wq BF16+clip digit ; ST dump post-clip ; sink masses≠logits ; plafond0.59 = drift `in_q` (LS in_q*↔FS 0.31) — pas bug Wq |
+| 2026-12-05 | Dig `in_q`/`cur` L5 + skip L0–4 | **DOC** | rms(mix)≡inq ; in_q* hors span ≤0.36 ; skip0–4 biaisé (`n_bank=0`) ; id-prelude q=0.578≈base ; suite = L0 SWA |
+| 2026-12-05 | Dig L0 / `NO_ATTN_CLAMP` | **DOC** | clamp neutre sur q L5 ; structure local≡flint |
+| 2026-12-05 | `SKIP_ATTN_LAYER` 0–4 @135 | **DOC** | **L0 only** ↑q 0.59→**0.74** ; L1–4 skip ≤0.62 — smoke gun attn L0 |
+| 2026-12-05 | L0 dump Q8 + `BLOCK_KEEP_RES` | **DOC**/NO-GO | gemv L0 digit-perfect ; keep_res q0.75 mais best=150509 @8 — false-friend ; `INK_DUMP_LOCAL` |
+| 2026-12-05 | Golden attn L0 @n=1 + ablations | **PASS***/**DOC** | GQA+gate+sconv digit @1 tok ; multi-tok poison ; L0_KEEP_RES/SKIP_*_L0 NO-GO land |
+| 2026-12-05 | Golden L0 multi-pos série @135 | **PASS** | `INK_DUMP_L0_SERIES` ; py séquentiel corr=1 max_abs≲2e-5 — pas bug cache/sconv FS |
 
 Prompt : compact Three.js → `fixtures/tokenizer/prompt_threejs.ids` / `boot/prompt_threejs.h`  
 Logs : `build/qemu-smoke.log` (`PERF` guest + `PERF_HOST` host) · ablate host stdout

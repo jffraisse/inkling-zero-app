@@ -593,6 +593,13 @@ static int layer_is_local(int layer) {
   return !(layer == 5 || layer == 11 || layer == 17 || layer == 23);
 }
 
+#ifndef INK_FREESTANDING
+/* Host dumps skip SWA by default; INK_DUMP_LOCAL=1 includes local layers. */
+static int dump_attn_layer_ok(int layer) {
+  return !layer_is_local(layer) || getenv("INK_DUMP_LOCAL") != NULL;
+}
+#endif
+
 static float ink_tanhf(float x) {
   float e2;
   if (x > 5.0f)
@@ -1143,6 +1150,42 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
       memcpy(in_v, x, (size_t)INK_HIDDEN * sizeof(float));
     }
 
+#ifndef INK_FREESTANDING
+    /* Golden attn_res: bank + cur + post-mix Q/V (pre-ctrl / pre-input_norm). */
+    if (getenv("INK_DUMP_ATTN_TENSORS") && getenv("INK_DUMP_ATTN_ALL") &&
+        atoi(getenv("INK_DUMP_ATTN_TENSORS")) == pos && dump_attn_layer_ok(layer)) {
+      char path[160];
+      FILE *f;
+      snprintf(path, sizeof(path), "/tmp/fs_attn_L%02d_p%d_cur.f32", layer, pass);
+      f = fopen(path, "wb");
+      if (f) {
+        fwrite(x, sizeof(float), (size_t)INK_HIDDEN, f);
+        fclose(f);
+      }
+      snprintf(path, sizeof(path), "/tmp/fs_attn_L%02d_p%d_bank.f32", layer, pass);
+      f = fopen(path, "wb");
+      if (f) {
+        if (n_bank > 0)
+          fwrite(bank, sizeof(float), (size_t)n_bank * (size_t)INK_HIDDEN, f);
+        fclose(f);
+      }
+      snprintf(path, sizeof(path), "/tmp/fs_attn_L%02d_p%d_mixq.f32", layer, pass);
+      f = fopen(path, "wb");
+      if (f) {
+        fwrite(in_q, sizeof(float), (size_t)INK_HIDDEN, f);
+        fclose(f);
+      }
+      snprintf(path, sizeof(path), "/tmp/fs_attn_L%02d_p%d_mixv.f32", layer, pass);
+      f = fopen(path, "wb");
+      if (f) {
+        fwrite(in_v, sizeof(float), (size_t)INK_HIDDEN, f);
+        fclose(f);
+      }
+      fprintf(stderr, "attn_res_dump L=%02d pass=%d pos=%d n_bank=%d\n", layer,
+              pass, pos, n_bank);
+    }
+#endif
+
     /* Cross-pass message + controllers (core layers, pass > 0).
      * HF checkpoint: two (2*num_loop_layers, H) tables, interleaved per core
      * layer as [Q,MLP] and [K,V] (Inkling2LoopMergeMessageQueries). Merged
@@ -1366,7 +1409,7 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
           /* V bisect: gemv output before KV sconv / rms. */
           if (getenv("INK_DUMP_ATTN_TENSORS") && getenv("INK_DUMP_ATTN_ALL") &&
               atoi(getenv("INK_DUMP_ATTN_TENSORS")) == pos &&
-              !layer_is_local(layer)) {
+              dump_attn_layer_ok(layer)) {
             char path[160];
             FILE *f;
             snprintf(path, sizeof(path), "/tmp/fs_attn_L%02d_p%d_v_pre.f32",
@@ -1383,11 +1426,27 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
               fwrite(in_v, sizeof(float), (size_t)INK_HIDDEN, f);
               fclose(f);
             }
+            snprintf(path, sizeof(path), "/tmp/fs_attn_L%02d_p%d_inq.f32", layer,
+                     pass);
+            f = fopen(path, "wb");
+            if (f) {
+              fwrite(in_q, sizeof(float), (size_t)INK_HIDDEN, f);
+              fclose(f);
+            }
+            snprintf(path, sizeof(path), "/tmp/fs_attn_L%02d_p%d_ink.f32", layer,
+                     pass);
+            f = fopen(path, "wb");
+            if (f) {
+              fwrite(in_k, sizeof(float), (size_t)INK_HIDDEN, f);
+              fclose(f);
+            }
           }
 #endif
           /* Local: depthwise k/v sconv. Global: static_w + weight_proj. */
 #ifndef INK_FREESTANDING
-          if (getenv("INK_SKIP_SCONV") || getenv("INK_SKIP_KV_SCONV")) {
+          if (getenv("INK_SKIP_SCONV") || getenv("INK_SKIP_KV_SCONV") ||
+              (getenv("INK_SKIP_KV_SCONV_L0") && layer == 0) ||
+              (getenv("INK_SKIP_KV_SCONV_LOCAL") && layer_is_local(layer))) {
             /* leave k/v as gemv output */
           } else
 #endif
@@ -1430,7 +1489,7 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
 #ifndef INK_FREESTANDING
           if (getenv("INK_DUMP_ATTN_TENSORS") && getenv("INK_DUMP_ATTN_ALL") &&
               atoi(getenv("INK_DUMP_ATTN_TENSORS")) == pos &&
-              !layer_is_local(layer)) {
+              dump_attn_layer_ok(layer)) {
             char path[160];
             FILE *f;
             snprintf(path, sizeof(path), "/tmp/fs_attn_L%02d_p%d_v_mids.f32",
@@ -1577,7 +1636,7 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
                   dpass = atoi(dp);
                 if (dat && dat[0] && atoi(dat) == pos) {
                   if (dump_all)
-                    do_dump = !layer_is_local(layer);
+                    do_dump = dump_attn_layer_ok(layer);
                   else if (layer == dlayer && pass == dpass)
                     do_dump = 1;
                 }
@@ -1687,6 +1746,9 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
 #ifndef INK_FREESTANDING
                     && !getenv("INK_SKIP_SCONV") && !getenv("INK_SKIP_POST_SCONV")
                     && !getenv("INK_SKIP_ATTN_SCONV")
+                    && !(getenv("INK_SKIP_ATTN_SCONV_LOCAL") &&
+                         layer_is_local(layer))
+                    && !(getenv("INK_SKIP_ATTN_SCONV_L0") && layer == 0)
 #endif
                 ) {
                   hidden_sconv_res(wsconv, attn_h,
@@ -1698,6 +1760,12 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
                   int fresh = block_start;
                   float match = 1.0f;
 #ifndef INK_FREESTANDING
+                  /* Ablation: always x+attn even on attn_res block starts (L0/6/…). */
+                  if (fresh && getenv("INK_BLOCK_KEEP_RES"))
+                    fresh = 0;
+                  /* Ablation: keep residual on L0 only (first block start). */
+                  if (fresh && layer == 0 && getenv("INK_L0_KEEP_RES"))
+                    fresh = 0;
                   if (fresh && layer >= INK_CODA_BEGIN &&
                       getenv("INK_CODA_KEEP_RES"))
                     fresh = 0;
@@ -1761,6 +1829,50 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
                 st->layers_with_attn++;
                 did_attn = 1;
 #ifndef INK_FREESTANDING
+                /* INK_DUMP_L0_SERIES=1: append per-pos L0 tensors (attn path). */
+                if (layer == 0 && getenv("INK_DUMP_L0_SERIES")) {
+                  FILE *f;
+                  f = fopen("/tmp/fs_l0_series_y.f32", pos == 0 ? "wb" : "ab");
+                  if (f) {
+                    fwrite(attn_y, sizeof(float), (size_t)INK_Q_DIM, f);
+                    fclose(f);
+                  }
+                  f = fopen("/tmp/fs_l0_series_h.f32", pos == 0 ? "wb" : "ab");
+                  if (f) {
+                    fwrite(attn_h, sizeof(float), (size_t)INK_HIDDEN, f);
+                    fclose(f);
+                  }
+                  f = fopen("/tmp/fs_l0_series_x.f32", pos == 0 ? "wb" : "ab");
+                  if (f) {
+                    fwrite(x, sizeof(float), (size_t)INK_HIDDEN, f);
+                    fclose(f);
+                  }
+                  f = fopen("/tmp/fs_l0_series_q.f32", pos == 0 ? "wb" : "ab");
+                  if (f) {
+                    fwrite(q, sizeof(float), (size_t)INK_Q_DIM, f);
+                    fclose(f);
+                  }
+                  f = fopen("/tmp/fs_l0_series_k.f32", pos == 0 ? "wb" : "ab");
+                  if (f) {
+                    fwrite(k, sizeof(float), (size_t)INK_KV_DIM, f);
+                    fclose(f);
+                  }
+                  f = fopen("/tmp/fs_l0_series_v.f32", pos == 0 ? "wb" : "ab");
+                  if (f) {
+                    fwrite(v, sizeof(float), (size_t)INK_KV_DIM, f);
+                    fclose(f);
+                  }
+                  f = fopen("/tmp/fs_l0_series_sink.f32", pos == 0 ? "wb" : "ab");
+                  if (f) {
+                    fwrite(sink, sizeof(float), (size_t)INK_N_HEAD_Q, f);
+                    fclose(f);
+                  }
+                  f = fopen("/tmp/fs_l0_series_inq.f32", pos == 0 ? "wb" : "ab");
+                  if (f) {
+                    fwrite(in_q, sizeof(float), (size_t)INK_HIDDEN, f);
+                    fclose(f);
+                  }
+                }
                 if (probe_scr && pos == probe_pos && layer >= 17) {
                   float p2140 = -1e30f, p220 = -1e30f, p63 = -1e30f, l2 = 0.f;
                   int ii;

@@ -1,0 +1,35 @@
+---
+description: Plafond RAM 15 Go — ne jamais read_bytes() le pack .strata (14 Go)
+alwaysApply: true
+---
+
+# Budget mémoire (inkling + Strata)
+
+Machine 29 Go ; Strata ~10 Go résident. **Process agent ≤ 15 Go RSS.**
+
+`nvdimm/sq15-aligned.strata` = **14 Go** → jamais `read_bytes()` / charge complète.
+
+## Interdit
+
+- `Path("…sq15-aligned.strata").read_bytes()` (cause OOM 2026-12-05, pic ~15 Go)
+- `bytearray` / copie complète du pack
+- Gros Python + Strata si `free` montre **< 8 Go** disponibles
+
+## Obligatoire
+
+- `free -h` avant charge lourde
+- `np.memmap(..., mode='r')` ou `np.fromfile(..., count=, offset=)`
+- Un tenseur à la fois via offset manifest (+ base section, souvent 4096)
+
+```python
+# ❌ BAD
+data = Path("nvdimm/sq15-aligned.strata").read_bytes()
+
+# ✅ GOOD
+W = np.fromfile(
+    "nvdimm/sq15-aligned.strata",
+    dtype=np.float32,
+    count=rows * cols,
+    offset=BASE + t["offset"],
+).reshape(rows, cols)
+```
