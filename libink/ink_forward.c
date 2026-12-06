@@ -273,8 +273,21 @@ static int moe_layer_from_pack(const ink_pack *pack, const char *man,
         logits[e] = -((float)((e * 17 + layer * 3) % 128));
     }
 
-    ink_router_topk_sigmoid_ex(logits, gate_b, INK_N_EXPERT, INK_TOP_K, 8.0f,
-                               &route);
+    {
+      float route_scale = 8.0f;
+#ifndef INK_FREESTANDING
+      static int rs_cached;
+      static float rs_val;
+      if (!rs_cached) {
+        const char *rs = getenv("INK_MOE_ROUTE_SCALE");
+        rs_val = (rs && rs[0]) ? (float)atof(rs) : 8.0f;
+        rs_cached = 1;
+      }
+      route_scale = rs_val;
+#endif
+      ink_router_topk_sigmoid_ex(logits, gate_b, INK_N_EXPERT, INK_TOP_K,
+                                 route_scale, &route);
+    }
   }
   memset(moe_y, 0, (size_t)INK_HIDDEN * sizeof(float));
 
@@ -734,22 +747,26 @@ static void hidden_sconv_res(const float *w, float *x, float *state, float *tmp)
   int i;
   float scale = INK_SCONV_SCALE;
   int mode = 0; /* 0: (x+conv)*s  1: conv only *s  2: (x+conv)  3: x*s + conv */
+  int force_rev = 0;
   if (!w || !x || !state || !tmp)
     return;
 #ifndef INK_FREESTANDING
   {
     static int cached_mode = -1;
     static float cached_scale = -1.0f;
+    static int cached_rev = 0;
     if (cached_mode < 0) {
       const char *m = getenv("INK_SCONV_MODE");
       cached_mode = (m && m[0]) ? atoi(m) : 0;
       cached_scale = getenv("INK_SCONV_NOSCALE") ? 1.0f : INK_SCONV_SCALE;
+      cached_rev = getenv("INK_POST_SCONV_REVERSE") ? 1 : 0;
     }
     mode = cached_mode;
     scale = cached_scale;
+    force_rev = cached_rev;
   }
 #endif
-  ink_sconv_step(w, INK_HIDDEN, x, state, tmp);
+  ink_sconv_step_ex(w, INK_HIDDEN, x, state, tmp, force_rev);
   for (i = 0; i < INK_HIDDEN; i++) {
     if (mode == 1)
       x[i] = tmp[i] * scale;
@@ -870,9 +887,18 @@ static float *kv_sconv_slot(float *base, int layer, int pass, int is_v) {
 
 static void kv_sconv_apply(const float *w, float *x, float *state, float *tmp) {
   int i;
+  int force_rev = 0;
   if (!w || !x || !state || !tmp)
     return;
-  ink_sconv_step(w, INK_KV_DIM, x, state, tmp);
+#ifndef INK_FREESTANDING
+  {
+    static int cached_kv_rev = -1;
+    if (cached_kv_rev < 0)
+      cached_kv_rev = getenv("INK_KV_SCONV_REVERSE") ? 1 : 0;
+    force_rev = cached_kv_rev;
+  }
+#endif
+  ink_sconv_step_ex(w, INK_KV_DIM, x, state, tmp, force_rev);
   for (i = 0; i < INK_KV_DIM; i++)
     x[i] = (x[i] + tmp[i]) * INK_SCONV_SCALE;
 }
@@ -1193,11 +1219,36 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
   /* INK_PROBE_LAYER=<pos> : after each visit (+ OUTQ), print 2140/220/63. */
   int probe_pos = -1;
   float *probe_scr = NULL;
+  int dump_prelude = 0;
   {
     const char *pl = getenv("INK_PROBE_LAYER");
+    const char *dp = getenv("INK_DUMP_PRELUDE_SUBLAYERS");
     if (pl && pl[0]) {
       probe_pos = atoi(pl);
       probe_scr = (float *)ink_arena_alloc(arena, INK_HIDDEN * sizeof(float), 64);
+    }
+    if (dp && dp[0]) {
+      const char *p = dp;
+      while (*p) {
+        if (atoi(p) == pos) {
+          dump_prelude = 1;
+          break;
+        }
+        while (*p && *p != ',')
+          p++;
+        if (*p == ',')
+          p++;
+      }
+    }
+    if (dump_prelude) {
+      char path[160];
+      FILE *f;
+      snprintf(path, sizeof(path), "/tmp/fs_prelude_p%d_embed.f32", pos);
+      f = fopen(path, "wb");
+      if (f) {
+        fwrite(x, sizeof(float), (size_t)INK_HIDDEN, f);
+        fclose(f);
+      }
     }
   }
 #endif
@@ -1558,6 +1609,22 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
     }
     memcpy(xn, in_q, (size_t)INK_HIDDEN * sizeof(float));
 #ifndef INK_FREESTANDING
+    if (dump_prelude && layer == 5 && pass == 0) {
+      char path[160];
+      FILE *f;
+      snprintf(path, sizeof(path), "/tmp/fs_prelude_p%d_curL5.f32", pos);
+      f = fopen(path, "wb");
+      if (f) {
+        fwrite(x, sizeof(float), (size_t)INK_HIDDEN, f);
+        fclose(f);
+      }
+      snprintf(path, sizeof(path), "/tmp/fs_prelude_p%d_inqL5.f32", pos);
+      f = fopen(path, "wb");
+      if (f) {
+        fwrite(in_q, sizeof(float), (size_t)INK_HIDDEN, f);
+        fclose(f);
+      }
+    }
     /* L5 series: residual cur + post-norm in_v (amont of Wv). */
     if (layer == 5 && pass == 0 && getenv("INK_DUMP_L5_KV_SERIES")) {
       FILE *f;
@@ -2041,6 +2108,7 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
                       else if (a < -50.0f)
                         a = -50.0f;
                     }
+                    attn_h[i] = a;
 #ifndef INK_FREESTANDING
                     if (fresh && layer >= INK_CODA_BEGIN &&
                         getenv("INK_CODA_MATCH_NORM"))
@@ -2054,6 +2122,17 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
                 st->layers_with_attn++;
                 did_attn = 1;
 #ifndef INK_FREESTANDING
+                if (dump_prelude && pass == 0 && layer >= 0 && layer < 5) {
+                  char path[160];
+                  FILE *f;
+                  snprintf(path, sizeof(path), "/tmp/fs_prelude_p%d_attn%d.f32",
+                           pos, layer);
+                  f = fopen(path, "wb");
+                  if (f) {
+                    fwrite(attn_h, sizeof(float), (size_t)INK_HIDDEN, f);
+                    fclose(f);
+                  }
+                }
                 /* INK_DUMP_L0_SERIES=1: append per-pos L0 tensors (attn path). */
                 if (layer == 0 && getenv("INK_DUMP_L0_SERIES")) {
                   FILE *f;
@@ -2258,12 +2337,11 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
       {
         float moe_sc = 1.0f;
 #ifndef INK_FREESTANDING
-        /* INK_MOE_SCALE=<f> applies to all; INK_MOE_SCALE_LAYER=<L>,<f> to one. */
+        /* INK_MOE_SCALE is already applied once inside moe_layer_from_pack
+         * (MOE_SCALE_MUL); only INK_MOE_SCALE_LAYER=<L>,<f> scales here so
+         * INK_MOE_SCALE is not squared. */
         {
-          const char *ms = getenv("INK_MOE_SCALE");
           const char *ml = getenv("INK_MOE_SCALE_LAYER");
-          if (ms && ms[0])
-            moe_sc = (float)atof(ms);
           if (ml && ml[0]) {
             int tl = -1;
             float tf = 1.0f;
@@ -2272,8 +2350,24 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
           }
         }
 #endif
-        for (i = 0; i < INK_HIDDEN; i++)
-          x[i] += moe_sc * moe_y[i];
+        for (i = 0; i < INK_HIDDEN; i++) {
+          float dy = moe_sc * moe_y[i];
+          moe_y[i] = dy;
+          x[i] += dy;
+        }
+#ifndef INK_FREESTANDING
+        if (dump_prelude && pass == 0 && layer >= 0 && layer < 5) {
+          char path[160];
+          FILE *f;
+          snprintf(path, sizeof(path), "/tmp/fs_prelude_p%d_moe%d.f32", pos,
+                   layer);
+          f = fopen(path, "wb");
+          if (f) {
+            fwrite(moe_y, sizeof(float), (size_t)INK_HIDDEN, f);
+            fclose(f);
+          }
+        }
+#endif
       }
       st->moe_layers_run++;
 #ifndef INK_FREESTANDING

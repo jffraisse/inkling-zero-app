@@ -11,7 +11,11 @@ enum { INK_SCONV_TAPS = 4, INK_D_REL = 16, INK_REL_EXTENT = 1024 };
 
 /* 4-tap causal short conv: w[C,1,4] or w[C,4], state holds last 3 vectors.
  * x_cur[C], y[C]; state is [3*C] (oldest..newest-1). Updates state in place.
+ * force_reverse > 0 overrides env to read tap0=current (HF order).
  */
+int ink_sconv_step_ex(const float *w, int channels, const float *x_cur,
+                      float *state, float *y, int force_reverse);
+
 int ink_sconv_step(const float *w, int channels, const float *x_cur, float *state,
                    float *y);
 

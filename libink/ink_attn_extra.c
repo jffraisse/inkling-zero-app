@@ -5,8 +5,8 @@
 #include <string.h>
 #include <stdlib.h>
 
-int ink_sconv_step(const float *w, int channels, const float *x_cur, float *state,
-                   float *y) {
+int ink_sconv_step_ex(const float *w, int channels, const float *x_cur,
+                      float *state, float *y, int force_reverse) {
   int c, t;
   if (!w || !x_cur || !state || !y || channels < 1)
     return -1;
@@ -14,15 +14,17 @@ int ink_sconv_step(const float *w, int channels, const float *x_cur, float *stat
    * Pack SQ-15 local: shape [C,1,4] ≡ [C,4]. Global static_w is [4,C] (kv_sconv_dynamic). */
 #ifndef INK_FREESTANDING
   /* Once per process — was getenv×3 per sconv call (every token×layer×channel-group). */
-  static int flags_cached, rev, xp, flip;
+  static int flags_cached, env_rev, xp, flip;
+  int rev;
   if (!flags_cached) {
-    rev = getenv("INK_SCONV_REVERSE") != NULL;
+    env_rev = getenv("INK_SCONV_REVERSE") != NULL;
     xp = getenv("INK_SCONV_TRANSPOSE") != NULL;
     flip = getenv("INK_SCONV_STATE_FLIP") != NULL;
     flags_cached = 1;
   }
+  rev = force_reverse > 0 ? 1 : (force_reverse < 0 ? 0 : env_rev);
 #else
-  int rev = 0;
+  int rev = force_reverse > 0 ? 1 : 0;
   int xp = 0;
   int flip = 0;
 #endif
@@ -70,6 +72,11 @@ int ink_sconv_step(const float *w, int channels, const float *x_cur, float *stat
     memcpy(state + 2 * channels, x_cur, (size_t)channels * sizeof(float));
   }
   return 0;
+}
+
+int ink_sconv_step(const float *w, int channels, const float *x_cur, float *state,
+                   float *y) {
+  return ink_sconv_step_ex(w, channels, x_cur, state, y, 0);
 }
 
 int ink_attn_add_rel_bias(float *scores, int n_kv, int pos, const float *rel_proj,
