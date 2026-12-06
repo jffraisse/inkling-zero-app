@@ -1,0 +1,134 @@
+=== ls -la /tmp/strata_v5_minctx{1,2,3,5,9}/ ===
+
+## /tmp/strata_v5_minctx1
+total 464
+drwxrwxr-x   2 jeff jeff    280 Dec  6 15:36 .
+drwxrwxrwt 165 root root  31620 Dec  6 18:04 ..
+-rw-r--r--   1 jeff jeff   4096 Dec  6 15:36 K.f32
+-rw-r--r--   1 jeff jeff   4096 Dec  6 15:36 V.f32
+-rw-r--r--   1 jeff jeff  12288 Dec  6 15:36 attn_out.f32
+-rw-r--r--   1 jeff jeff     96 Dec  6 15:36 bound64.f32
+-rw-r--r--   1 jeff jeff  12288 Dec  6 15:36 gate.f32
+-rw-r--r--   1 jeff jeff    600 Dec  6 15:36 masks.u8
+-rw-r--r--   1 jeff jeff     96 Dec  6 15:36 mass64.f32
+-rw-r--r--   1 jeff jeff     42 Dec  6 15:36 meta.json
+-rw-r--r--   1 jeff jeff 307200 Dec  6 15:36 out.f32
+-rw-r--r--   1 jeff jeff  12288 Dec  6 15:36 q.f32
+-rw-r--r--   1 jeff jeff  98400 Dec  6 15:36 rel.f32
+-rw-r--r--   1 jeff jeff     96 Dec  6 15:36 sink.f32
+--- meta.json ---
+{"visit":5,"qp":0,"L":1,"nb64":1,"nc":25}
+
+## /tmp/strata_v5_minctx2
+total 472
+drwxrwxr-x   2 jeff jeff    280 Dec  6 15:37 .
+drwxrwxrwt 165 root root  31620 Dec  6 18:04 ..
+-rw-r--r--   1 jeff jeff   8192 Dec  6 15:37 K.f32
+-rw-r--r--   1 jeff jeff   8192 Dec  6 15:37 V.f32
+-rw-r--r--   1 jeff jeff  12288 Dec  6 15:37 attn_out.f32
+-rw-r--r--   1 jeff jeff     96 Dec  6 15:37 bound64.f32
+-rw-r--r--   1 jeff jeff  12288 Dec  6 15:37 gate.f32
+-rw-r--r--   1 jeff jeff    600 Dec  6 15:37 masks.u8
+-rw-r--r--   1 jeff jeff     96 Dec  6 15:37 mass64.f32
+-rw-r--r--   1 jeff jeff     42 Dec  6 15:37 meta.json
+-rw-r--r--   1 jeff jeff 307200 Dec  6 15:37 out.f32
+-rw-r--r--   1 jeff jeff  12288 Dec  6 15:37 q.f32
+-rw-r--r--   1 jeff jeff  98400 Dec  6 15:37 rel.f32
+-rw-r--r--   1 jeff jeff     96 Dec  6 15:37 sink.f32
+--- meta.json ---
+{"visit":5,"qp":1,"L":2,"nb64":1,"nc":25}
+
+## /tmp/strata_v5_minctx3
+total 480
+drwxrwxr-x   2 jeff jeff    280 Dec  6 15:37 .
+drwxrwxrwt 165 root root  31620 Dec  6 18:04 ..
+-rw-r--r--   1 jeff jeff  12288 Dec  6 15:37 K.f32
+-rw-r--r--   1 jeff jeff  12288 Dec  6 15:37 V.f32
+-rw-r--r--   1 jeff jeff  12288 Dec  6 15:37 attn_out.f32
+-rw-r--r--   1 jeff jeff     96 Dec  6 15:37 bound64.f32
+-rw-r--r--   1 jeff jeff  12288 Dec  6 15:37 gate.f32
+-rw-r--r--   1 jeff jeff    600 Dec  6 15:37 masks.u8
+-rw-r--r--   1 jeff jeff     96 Dec  6 15:37 mass64.f32
+-rw-r--r--   1 jeff jeff     42 Dec  6 15:37 meta.json
+-rw-r--r--   1 jeff jeff 307200 Dec  6 15:37 out.f32
+-rw-r--r--   1 jeff jeff  12288 Dec  6 15:37 q.f32
+-rw-r--r--   1 jeff jeff  98400 Dec  6 15:37 rel.f32
+-rw-r--r--   1 jeff jeff     96 Dec  6 15:37 sink.f32
+--- meta.json ---
+{"visit":5,"qp":2,"L":3,"nb64":1,"nc":25}
+
+## /tmp/strata_v5_minctx5
+total 496
+drwxrwxr-x   2 jeff jeff    280 Dec  6 15:38 .
+drwxrwxrwt 165 root root  31620 Dec  6 18:04 ..
+-rw-r--r--   1 jeff jeff  20480 Dec  6 15:38 K.f32
+-rw-r--r--   1 jeff jeff  20480 Dec  6 15:38 V.f32
+-rw-r--r--   1 jeff jeff  12288 Dec  6 15:38 attn_out.f32
+-rw-r--r--   1 jeff jeff     96 Dec  6 15:38 bound64.f32
+-rw-r--r--   1 jeff jeff  12288 Dec  6 15:38 gate.f32
+-rw-r--r--   1 jeff jeff    600 Dec  6 15:38 masks.u8
+-rw-r--r--   1 jeff jeff     96 Dec  6 15:38 mass64.f32
+-rw-r--r--   1 jeff jeff     42 Dec  6 15:38 meta.json
+-rw-r--r--   1 jeff jeff 307200 Dec  6 15:38 out.f32
+-rw-r--r--   1 jeff jeff  12288 Dec  6 15:38 q.f32
+-rw-r--r--   1 jeff jeff  98400 Dec  6 15:38 rel.f32
+-rw-r--r--   1 jeff jeff     96 Dec  6 15:38 sink.f32
+--- meta.json ---
+{"visit":5,"qp":4,"L":5,"nb64":1,"nc":25}
+
+## /tmp/strata_v5_minctx9
+total 528
+drwxrwxr-x   2 jeff jeff    280 Dec  6 15:38 .
+drwxrwxrwt 165 root root  31620 Dec  6 18:04 ..
+-rw-r--r--   1 jeff jeff  36864 Dec  6 15:38 K.f32
+-rw-r--r--   1 jeff jeff  36864 Dec  6 15:38 V.f32
+-rw-r--r--   1 jeff jeff  12288 Dec  6 15:38 attn_out.f32
+-rw-r--r--   1 jeff jeff     96 Dec  6 15:38 bound64.f32
+-rw-r--r--   1 jeff jeff  12288 Dec  6 15:38 gate.f32
+-rw-r--r--   1 jeff jeff    600 Dec  6 15:38 masks.u8
+-rw-r--r--   1 jeff jeff     96 Dec  6 15:38 mass64.f32
+-rw-r--r--   1 jeff jeff     42 Dec  6 15:38 meta.json
+-rw-r--r--   1 jeff jeff 307200 Dec  6 15:38 out.f32
+-rw-r--r--   1 jeff jeff  12288 Dec  6 15:38 q.f32
+-rw-r--r--   1 jeff jeff  98400 Dec  6 15:38 rel.f32
+-rw-r--r--   1 jeff jeff     96 Dec  6 15:38 sink.f32
+--- meta.json ---
+{"visit":5,"qp":8,"L":9,"nb64":1,"nc":25}
+
+=== head L2 norms (minctx1 pos=0) ===
+q.f32: shape_rows=1 last_row_L2_per_head (24x128):
+  3.8806 22.6274 8.4552 7.9791 11.2636 21.1968 8.2447 10.8547 14.1870 22.6274 22.6274 22.6274 11.8104 22.6274 11.5826 9.2635 9.1552 9.5555 11.5221 9.5266 22.6274 12.9420 9.1231 8.9319
+  mean=13.5516 min=3.8806 max=22.6274
+K.f32: shape_rows=1 last_row_L2_per_head (8x128):
+  22.4137 21.4414 22.5072 22.5299 22.5718 22.5414 22.5039 22.6423
+  mean=22.3940 min=21.4414 max=22.6423
+V.f32: shape_rows=1 last_row_L2_per_head (8x128):
+  11.2910 11.2993 11.3065 11.2728 11.3576 11.2963 11.3113 11.2933
+  mean=11.3035 min=11.2728 max=11.3576
+gate.f32: L2_per_head (24x128):
+  10.5176 10.0256 27.7601 30.7723 26.6964 31.3585 27.0249 30.8509 34.0937 22.7797 29.1863 26.9429 16.9872 27.6334 17.2357 15.7902 13.6891 14.5755 14.3491 9.8414 13.4081 14.9355 22.1620 18.0706
+rel.f32: size=24600 L2=176.0464
+  reshape(24,1025) head_L2 mean=27.2937 min=5.4719 max=109.6705
+  65.4345 35.3575 23.0584 15.8778 49.6178 109.6705 12.5607 19.5423 43.9016 10.8004 15.8640 50.1473 5.4719 46.7343 17.0586 15.9653 27.8803 10.8121 7.6264 6.2933 15.2439 17.7697 18.7709 13.5899
+sink.f32: size=24 values=10.4377 -1.49562 0.0363094 -6.83947 -1.42865 -1.74338 -2.8148 -4.66434 -1.96811 -1.49787 -0.847654 -3.14922 -3.51279 -2.04229 -1.56489 5.74315 6.81582 7.78012 -0.702389 9.6936 -2.88017 4.70175 1.46497 3.7366
+  L2=22.5693
+attn_out.f32: size=3072 L2=9.5488
+
+=== head L2 norms (minctx2 pos=1) ===
+q.f32: shape_rows=1 last_row_L2_per_head (24x128):
+  4.8373 22.6274 10.6648 5.6629 11.4357 21.4374 9.3969 10.1715 12.4662 22.6274 22.1494 22.6274 11.7273 22.6274 10.6333 10.6938 8.9911 10.0316 11.5781 10.8511 20.1493 20.2251 12.9720 10.0179
+  mean=14.0251 min=4.8373 max=22.6274
+K.f32: shape_rows=2 last_row_L2_per_head (8x128):
+  22.5549 22.6054 22.8306 22.3404 22.9331 22.6279 22.8153 22.5136
+  mean=22.6527 min=22.3404 max=22.9331
+V.f32: shape_rows=2 last_row_L2_per_head (8x128):
+  11.2648 11.3570 11.2841 11.2738 11.3297 11.4004 11.3325 11.2631
+  mean=11.3132 min=11.2631 max=11.4004
+gate.f32: L2_per_head (24x128):
+  13.2469 17.9024 26.1520 24.5912 26.1341 26.7918 27.1844 28.3049 28.6540 27.5250 22.9723 21.9073 15.8146 23.4572 21.4153 20.3867 18.1505 14.8652 18.8248 14.6836 23.9897 22.3121 23.9005 20.4595
+rel.f32: size=24600 L2=161.1545
+  reshape(24,1025) head_L2 mean=27.6150 min=8.1345 max=73.9647
+  73.9647 41.6588 10.2886 8.7078 67.8359 38.5405 10.0782 23.4667 29.7260 38.2279 10.1499 47.1692 8.1345 27.7457 17.6445 25.0457 52.5388 16.6515 20.2356 20.8821 14.0412 23.6671 25.0542 11.3054
+sink.f32: size=24 values=9.00801 -0.884576 0.11126 -4.09468 -0.663665 -0.964444 -2.93727 -3.92782 -2.32294 -1.18345 -1.49167 -1.71318 -2.23777 -0.552579 -0.531426 6.58413 7.50251 7.70456 -1.26194 9.34012 -2.3177 3.69684 6.22328 3.97678
+  L2=21.5196
+attn_out.f32: size=3072 L2=11.1703

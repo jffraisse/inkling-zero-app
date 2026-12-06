@@ -1,0 +1,34 @@
+=== L2 norms /tmp/fs_prelude_p{0,1}_*.f32 ===
+(from INK_DUMP_PRELUDE_SUBLAYERS during sweep_l5_prelude baseline; nelem=2304 each)
+name                  pos0          pos1
+embed            58.758965     52.290936
+attn0             7.650180     13.035704
+moe0              2.717938     10.090727
+attn1            13.870315     24.819805
+moe1             10.979783     16.279932
+attn2            41.032257     36.098274
+moe2             23.758608     40.593529
+attn3            84.850288     46.243893
+moe3             24.726393     52.770725
+attn4            68.291313     63.776623
+moe4             41.311989     40.483452
+curL5           193.039520    165.037125
+inqL5            61.589558     59.035976
+
+=== INK_MOE_SF4_STATS=1 on L0–L4 (ablate_host --n=2, HF+spec) ===
+env: INK_DYN_SCONV_HF=1 INK_MOE_SF4_DENOM=2688 INK_NO_ATTN_CLAMP=1 INK_MOE_SF4_STATS=1
+note: full forward also loops L6–L17 (3 passes); only first L0–L4 block per token kept below.
+
+--- pos=0 ---
+moe L0 sf4=6 sk=2 other=0 ids=99,63,24,52,22,0,37,27
+moe L1 sf4=6 sk=2 other=0 ids=85,57,38,32,98,112,23,113
+moe L2 sf4=2 sk=6 other=0 ids=30,27,71,83,88,120,26,28
+moe L3 sf4=6 sk=2 other=0 ids=38,44,107,46,25,105,108,79
+moe L4 sf4=5 sk=3 other=0 ids=91,99,32,39,43,47,104,80
+
+--- pos=1 ---
+moe L0 sf4=6 sk=2 other=0 ids=25,23,58,110,41,24,18,49
+moe L1 sf4=6 sk=2 other=0 ids=38,81,10,57,112,85,23,41
+moe L2 sf4=6 sk=2 other=0 ids=85,7,115,114,118,3,71,36
+moe L3 sf4=4 sk=4 other=0 ids=45,3,107,73,49,66,72,46
+moe L4 sf4=5 sk=3 other=0 ids=67,72,80,49,41,124,32,104
