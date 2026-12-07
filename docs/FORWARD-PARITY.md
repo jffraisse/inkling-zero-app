@@ -7,6 +7,18 @@ Harness host : `build/ablate_host` · pack `nvdimm/sq15-aligned.strata` · ids `
 Par défaut : probes seuls (2140/220/82/63/24529) — pas de scan vocab. `INK_DUMP_TOP=1` pour top-32 complet (lent).  
 Timing host approx : SKIP_MOE @135 ≈ 80 s ; FULL MoE @8 ≈ 3 min ; @32 ≈ 10–15 min ; @80 ≈ 40 min ; @135 ≈ 1–2 h.
 
+## Point d’étape (2026-12-07 e) — **3 pistes A/B/C ; pas de soft overnight**
+
+Relecture post-`db8b9b9` + exports `docs/diag/*` (`fea8836` sweep inclus).
+
+- `lstsq` SCALED_CLIP+REL : `inq↔*=0.827` @pos0 (`q←*=1.000`) — l’ancien 0.55 était biaisé.
+- Décomp prélude : `span(11)↔mix*=0.918` ; **`moe0=−0.486`** (direction opposée).
+- Soft #32 = plafond compensation ; **ne pas lander**, **ne pas regriller**.
+- Suite stricte : **A** SASS SWA L0 → **B** oracle moe0* → **C** soft demo gateway.
+
+**Doc actionnable** : [`docs/diag/NEXT-TRACKS-2026-12-07.md`](diag/NEXT-TRACKS-2026-12-07.md)  
+Handoff : [`docs/HANDOFF-2026-12-06.md`](HANDOFF-2026-12-06.md) (rév. e).
+
 ## Point d’étape (2026-12-07 d) — **STOP run ; soft≠flip ; pas gateway**
 
 Run checklist 1→8 **interrompu** : items 7–8 (gateway / Vite) bloqués sans flip ; pas d’enchaînement overnight

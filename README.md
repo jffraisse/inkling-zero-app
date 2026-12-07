@@ -12,29 +12,30 @@ Philosophie héritée de [llm.asm](https://github.com/alesha-pro/llm.asm) / `zer
 └─────────────────────┘                           └──────────────────┘
 ```
 
-## Où on en est (2026-12-07)
+## Où on en est (2026-12-07 e)
 
-**Livrable produit : pas prêt.** Top-1 freestanding ≠ Strata `import` (2140). Run ablation **stoppé** (soft≠flip ; pas d’enchaînement overnight). `gateway-prove` / Vite **après** flip host.
+**Livrable produit : pas prêt.** Top-1 freestanding ≠ Strata `import` (2140). Soft≠flip. **104 hyps fermées.** Suite = 3 pistes (pas de grille soft overnight).
 
 | | |
 | --- | --- |
 | Codec MoE / unembed / embed / Wv·Wq / attn_res / L0≡flint | **fermé** (digit-perfect) |
 | Ids fixture ≡ Strata chat (`reasoning_effort=none` + hdr model) | **OK** (135 toks) |
-| HF `kv_sconv_dynamic` | **landé défaut** ; L5p0 pos0 K/V ≈ **0.936 / 0.889** |
-| SF4 LUT FS↔Strata | **compensés** (produit identique) ; softs SF4 = false-friends |
-| Soft milestone @135 | 2140 = **#32 @24.10** (`SINK_SCALE_LAYER=0,0.15`+emb05+gs0.94) — **ne pas lander** |
+| HF `kv_sconv_dynamic` | **landé défaut** ; L5p0 pos0 K/V ≈ **0.933 / 0.887** |
+| lstsq `inq*` (avec `q_l2_clip.scale`) | **0.827** @pos0 (`q←*=1.000`) ; span prélude **0.918** |
+| Soft milestone @135 | 2140 = **#32 @24.10** — **ne pas lander** |
 | Base HF @135 | 2140≈**19.9**, best encore **220** |
-| Gap ouvert | **contenu attn L0–4** (FS≡flint ≠ Strata) ; sink L0 trop fort vs Strata |
+| Gap ouvert | **contenu L0–4** (FS≡flint ≠ Strata runtime) ; `moe0` coef **−0.49** |
 | `:8080` | **réf logits seulement**, pas le chemin produit |
 
-### Ce qui a changé (avis agent)
+### Suite (lire en premier)
 
-1. Softs (emb/wipe, sink×0.15, gate scale, SF4 W/HILO/SWIGLU, skip asconv0…) = **compensation** ; aucun ne flip 2140 multi-n.
-2. Signal structurel : sink L0 trop fort + wipe L0 toxique ; skip L0 asconv + sink×0.15 aide le base multi-n (@135 21.2) sans top-32.
-3. Hooks diag host gardés (`INK_SINK_SCALE_LAYER`, `INK_GATE_LOGIT_*`, `INK_MOE_SITU_SIG_SOFT`) — défauts inchangés.
-4. Suite utile : algèbre sink/asconv L0 vs Strata (pas une nouvelle grille soft overnight).
+[`docs/diag/NEXT-TRACKS-2026-12-07.md`](docs/diag/NEXT-TRACKS-2026-12-07.md) :
 
-Handoff : [`docs/HANDOFF-2026-12-06.md`](docs/HANDOFF-2026-12-06.md) (rév. 2026-12-07).  
+1. **A** — SASS Strata SWA L0 (`cuobjdump --dump-sass`)
+2. **B** — Oracle `moe0*` (skip/override sans dump L0)
+3. **C** — Soft demo + gateway (fallback produit)
+
+Handoff : [`docs/HANDOFF-2026-12-06.md`](docs/HANDOFF-2026-12-06.md) (rév. 2026-12-07 e).  
 Journal : [`docs/FORWARD-PARITY.md`](docs/FORWARD-PARITY.md) (tête = 2026-12-07 d).  
 Closed hyps : [`docs/diag/residual-l0-closed-hyps.txt`](docs/diag/residual-l0-closed-hyps.txt).  
 Validate : [`docs/VALIDATE.md`](docs/VALIDATE.md).
