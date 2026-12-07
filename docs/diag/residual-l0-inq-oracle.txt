@@ -1,0 +1,27 @@
+=== Residual L0–4 / inq* (2026-12-06 soir+5) ===
+
+Algebra (fresh dumps): curL5 = attn0+moe0+…+attn4+moe4 (L0 wipe; embed coef=0).
+  Reconstruct corr=1.000, L2 match.
+
+inq* SCALED_CLIP+REL @qp0 (HF+spec):
+  config                 q      inq*   cur*   span11
+  base                0.888   0.827  0.537   0.918
+  SKIP_MOE            0.900   0.845  0.567   0.916   (best small ↑)
+  SA0                 0.724   0.580  0.418   0.749   false-friend
+  L0_KEEP_RES/BLOCK   0.751   0.616  0.468   0.760   false-friend
+  SKIP_ATTN_SCONV_L   0.623   0.473  0.047   0.476   NO-GO
+
+Decomp mix*=star/q_norm onto FS sublayers @qp0:
+  embed=+0.212 attn0=+0.288 moe0=-0.486 … span↔mix*=0.918
+  → wants PARTIAL embed + weaker/different attn0 + less moe0;
+    but L0_KEEP_RES (full embed) hurts — not a simple wipe bug.
+
+Oracle: best linear recon of FS deltas → RMS → Wq/clip →
+  q↔ST = 0.917 (FS base 0.888). Ceiling from reweighting only ~+0.03.
+  Missing directions are NOT in the current FS attn/moe vectors.
+
+GQA kernel still closed (soir+4). Gap = L0–4 tensor CONTENT vs Strata.
+
+Docker note: SQ-15 inkling 0.1.73 relancé (soir+6); hyps EXACT/ADAPT/fp16/inv_d fermées — voir residual-l0-closed-hyps.txt.
+(engine 0.1.67), NOT SQ-15 inkling — minctx dumps are prior artefacts.
+New Strata L0/visit dumps need an inkling pack launch (memory: one engine).

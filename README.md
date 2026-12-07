@@ -12,29 +12,31 @@ Philosophie héritée de [llm.asm](https://github.com/alesha-pro/llm.asm) / `zer
 └─────────────────────┘                           └──────────────────┘
 ```
 
-## Où on en est (2026-12-06)
+## Où on en est (2026-12-07)
 
-**Livrable produit : pas prêt.** Top-1 freestanding ≠ Strata `import` (2140) ; `gateway-prove` après parité host.
+**Livrable produit : pas prêt.** Top-1 freestanding ≠ Strata `import` (2140). Run ablation **stoppé** (soft≠flip ; pas d’enchaînement overnight). `gateway-prove` / Vite **après** flip host.
 
 | | |
 | --- | --- |
 | Codec MoE / unembed / embed / Wv·Wq / attn_res / L0≡flint | **fermé** (digit-perfect) |
-| Harnais host `ablate_host` | **OK** — @32 FULL ~**10 s** (×60–90) ; OpenMP + MoE fused |
-| Parité L5p0 **pos0** vs Strata (post-K/V, HF+spec) | K/V/q ≈ **0.93 / 0.89 / 0.89** — *pas* le faux plafond V_pre≈0.69 |
-| `in_q*` lstsq (Wq/Ws @ pack) vs FS `inq` | **0.55–0.61** @pos0 — hors span `{bank,cur}` |
-| Dérive multi-pos / L11 pos0 | V_pre et q chutent dès pos1 ; L11 V≈**0.36** |
-| Top-1 @135 FULL | 2140≈**18.6**, best encore **220** / 63 |
+| Ids fixture ≡ Strata chat (`reasoning_effort=none` + hdr model) | **OK** (135 toks) |
+| HF `kv_sconv_dynamic` | **landé défaut** ; L5p0 pos0 K/V ≈ **0.936 / 0.889** |
+| SF4 LUT FS↔Strata | **compensés** (produit identique) ; softs SF4 = false-friends |
+| Soft milestone @135 | 2140 = **#32 @24.10** (`SINK_SCALE_LAYER=0,0.15`+emb05+gs0.94) — **ne pas lander** |
+| Base HF @135 | 2140≈**19.9**, best encore **220** |
+| Gap ouvert | **contenu attn L0–4** (FS≡flint ≠ Strata) ; sink L0 trop fort vs Strata |
 | `:8080` | **réf logits seulement**, pas le chemin produit |
 
 ### Ce qui a changé (avis agent)
 
-1. **Biais de mesure** : `strata_attn_v5/{K,V}` = POST-sconv/POST-rms. Comparer `V_pre` → plafond artificiel ~0.69. Juger **K/V post**.
-2. **`static_w` SQ-15 = lag0 current (HF)** ; L0–4 `*.weight` restent tap3=curr. Garder `INK_DYN_SCONV_HF` pour bissect tenseurs (pas lander sur gap 220−2140).
-3. Probe Docker **sans** `in_v`/`cur` ; multi-pos via `MINCTX` first-fire (`host/strata_dump_visit5_minctx.sh`).
-4. Bug ouvert = **contenu résiduel L0–4** (FS/flint ≠ Strata) : même @pos0, `inq*` Strata n’est pas dans le résiduel FS.
+1. Softs (emb/wipe, sink×0.15, gate scale, SF4 W/HILO/SWIGLU, skip asconv0…) = **compensation** ; aucun ne flip 2140 multi-n.
+2. Signal structurel : sink L0 trop fort + wipe L0 toxique ; skip L0 asconv + sink×0.15 aide le base multi-n (@135 21.2) sans top-32.
+3. Hooks diag host gardés (`INK_SINK_SCALE_LAYER`, `INK_GATE_LOGIT_*`, `INK_MOE_SITU_SIG_SOFT`) — défauts inchangés.
+4. Suite utile : algèbre sink/asconv L0 vs Strata (pas une nouvelle grille soft overnight).
 
-Handoff court : [`docs/HANDOFF-2026-12-06.md`](docs/HANDOFF-2026-12-06.md).  
-Journal : [`docs/FORWARD-PARITY.md`](docs/FORWARD-PARITY.md) (tête = point d’étape soir).  
+Handoff : [`docs/HANDOFF-2026-12-06.md`](docs/HANDOFF-2026-12-06.md) (rév. 2026-12-07).  
+Journal : [`docs/FORWARD-PARITY.md`](docs/FORWARD-PARITY.md) (tête = 2026-12-07 d).  
+Closed hyps : [`docs/diag/residual-l0-closed-hyps.txt`](docs/diag/residual-l0-closed-hyps.txt).  
 Validate : [`docs/VALIDATE.md`](docs/VALIDATE.md).
 
 Ce repo = **banc de validation** du cœur C `libink` (hôte ↔ guest), pas un moteur d’apps.

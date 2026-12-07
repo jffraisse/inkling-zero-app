@@ -1,0 +1,20 @@
+=== L11 inq* + route @8 (2026-12-06 soir+7) ===
+
+Strata /tmp/strata_v11_minctx1 (DUMP_VISIT=11 MINCTX=1)
+FS HF+spec n=1 /tmp/fs_attn_L11_p0_*
+
+FS↔ST L11 qp0:
+  q=0.756  sink=0.903  K=0.714  V=0.357  y=0.201
+  (L5 ref: q=0.888 K=0.933 V=0.887)
+
+inq* (SCALED_CLIP + λ=80 sink, keep heads <0.98*clip):
+  L5:  q_hat↔ST=1.000  inq↔*=0.827  cur↔*=0.537  keep=18/24
+  L11: q_hat↔ST=0.988  inq↔*=0.499  cur↔*=0.398  keep=15/24
+
+Wq formats: L0–4,6–10 = Q8_ROW ; L5,11 = BF16.
+
+ROUTE_SCALE @8 FULL (best vs probe2140):
+  scale 0.25..8 : best always 220 (or 150509 @12) ; gap 2140−best ≈ −11..−16
+  bas scale remonte 2140 (~14) mais remonte 220 davantage — pas de flip.
+
+SINK_SCALE @L5 qp0: 0.5/2/SKIP → pire ou nan.

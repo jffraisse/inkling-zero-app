@@ -7,6 +7,339 @@ Harness host : `build/ablate_host` · pack `nvdimm/sq15-aligned.strata` · ids `
 Par défaut : probes seuls (2140/220/82/63/24529) — pas de scan vocab. `INK_DUMP_TOP=1` pour top-32 complet (lent).  
 Timing host approx : SKIP_MOE @135 ≈ 80 s ; FULL MoE @8 ≈ 3 min ; @32 ≈ 10–15 min ; @80 ≈ 40 min ; @135 ≈ 1–2 h.
 
+## Point d’étape (2026-12-07 d) — **STOP run ; soft≠flip ; pas gateway**
+
+Run checklist 1→8 **interrompu** : items 7–8 (gateway / Vite) bloqués sans flip ; pas d’enchaînement overnight
+au-delà du budget utile. Soft peak reconfirmé ; grille ssl partielle stoppée (0.05/0.10/0.12 < 0.15).
+
+| config @135 | 2140 | rang | note |
+| --- | ---: | --- | --- |
+| base HF | ≈19.9 | hors top-32 | best=220 |
+| soft peak ssl0.15+emb05+gs0.94 | **24.10** | **#32** | ne pas lander |
+| soft + `SKIP_ATTN_SCONV_LAYER=0` | 22.0 | hors | skip asconv empire le soft |
+| structure ssl0.15+skipasc0 (sans emb) | 21.2 | hors | multi-n ↑ vs base, pas flip |
+| soft + `ATTN_SCONV_MIX=0.06` local | 6.7 | NO-GO | |
+
+**Ne pas lander** softs. Hook diag : `INK_SINK_SCALE_LAYER`. Suite = contenu sink/asconv L0 vs Strata.
+
+## Point d’étape (2026-12-07 c) — **2140 entre top-32 (#32) ; soft≠flip**
+
+Combo soft HF : `SINK_SCALE_LAYER=0,0.15` + `L0_EMBED_MIX=0.5` + `GATE_LOGIT_SCALE=0.94`
+@135 → 2140=**24.10 = #32** (1ʳᵉ entrée top-32). best reste **220**@28.7.
+@8/@32 fragiles (8.0 / 15.5). Signal : **sink L0 trop fort** + wipe L0 toxique.
+
+Ids≡Strata chat OK. SF4 softs false-friends. Suite : contenu attn L0 (pas land softs). Structure sans emb : skip asconv0+
+sink×0.15 → @135 2140=21.2 (base 19.9) ; soft emb+gs reste requis pour top-32.
+
+## Point d’étape (2026-12-07 b) — **ids≡Strata ; SF4 softs false-friends ; flip NO-GO**
+
+Ids `prompt_threejs.ids` ≡ jinja `chat_template` + hdr model (135). Gap ≠ tokenize.
+
+SF4 sous HF : W/HILO/SWIGLU/SITU_SIG_SOFT = false-friends multi-n. `SKIP_SF4` reste
+le signal « SF4 toxique » (meanq≈base 0.69 — toxicité ranking, pas L5 corr).
+Soft emb05+gs0.94 @135=**23.77** hors top-32 inchangé.
+
+Suite : contenu attn L0–4 (FS≡flint≠Strata) ; ne pas lander SF4 softs ; gateway après flip.
+
+## Point d’étape (2026-12-07) — **SF4 LUT compensés ; nibble_pair/bank false-friends ; flip NO-GO**
+
+HF défaut confirmé : L5 KV pos0 K/V≈0.936/0.889 ; drift multi-pos inchangé (p31≈0.62/0.49).
+
+**SF4 vs Strata host** (`kE2M1Lut` / `kE4M3Lut`) : E2M1 FS×2 et UE4M3 FS÷2 → produit **identique**.
+`dequant_sf4_row` host = scales séparés + nibble pair ≠ bloc ggml 36 B pack.
+`INK_SF4_NIBBLE_PAIR`+denom2688 : @135 2140↑22.2 mais @32↓7.3 — **no land**.
+denom2688+situ×caps, bank_push MIX/ATTN, clip_before_sconv, NO_SF4_FWHT : fermés
+(`docs/diag/residual-l0-closed-hyps.txt` §§79–85).
+
+Soft peak inchangé : HF+emb05+gs0.94 @135 2140=**23.77** hors top-32. Base HF≈19.9.
+SKIP_SF4 reste false-friend rank (signale SF4/xn, pas land).
+
+Suite : contenu L0–4 ≠ Strata (FS≡flint multi-pos) ; relancer probe Strata ; soft≠flip.
+
+## Point d’étape (2026-12-06 soir+14) — **land HF dyn-sconv ; soft≠flip ; denom Strata=2688**
+
+`INK_L0_NO_BANK_PUSH` meanq **0.555** (bank requis) ; @135 2140↓7.3.  
+`STRATA_INK_Q8_0_DENSE` @MINCTX=1 : dumps **bit-identiques** (no-op).  
+PTX `attn_res_3x_cat_rms` `%rs5` re-confirmé = offset RMS (`ctaid.y|0`), ≠ wipe.  
+Flint `_inkling2_ref.layer` : wipe `partial:=attn_sconv` @`i%block==0` + bank push `x` — FS aligné flint.
+
+Hook `INK_L0_MOE_CUR_ATTN` (MoE:=attn_h, stream emb/keep) : meanq emb05 **0.770** / keep **0.773** ;
+ranking emb05_attn @32↓ vs emb05. Skip MoE0 sous emb/keep : pire.  
+Decomp-guided (emb0.21+attn↓+moe↓) : rank-foe @8.
+
+**Ranking** emb05+`GATE_LOGIT_SCALE` : @135 peak **gs=0.95 → 2140=23.27** (gs0.85=23.00) ;
+@32 meilleur **sans** scale (17.43). `DUMP_TOP` emb05@32 : 2140 hors top-32 (#1=63@29.1, #32≈24.0).
+
+`DUMP_TOP` emb05+gs0.95 @135 : 2140=23.27 **hors top-32** (#32=2147@23.93).  
+`DUMP_TOP` HF+emb05+gs0.94 @135 : 2140=**23.77** encore hors (#32=6@24.21) — soft hausse aussi les concurrents.  
+Binaire Strata : float **2688** présent, **4032 absent** → denom pack=Strata ; FS 4032=hack rank.  
+`DUMP_VISIT=0` vide ; `NEEDLE=0:0` reste visit5 — L0 signal NO-GO.
+
+**Land** : `kv_sconv_dynamic` défaut = **HF** (pack `static_w` lag0=curr) ; `INK_DYN_SCONV_HYBRID` opt-in.
+Base HF @135 2140≈19.9 > hybrid 17.5. Soft emb05+gs0.94 sous HF → 23.77 hors top-32.
+
+Suite : contenu attn/MoE L0–4 ≠ Strata (inq* hors span) ; denom lander 2688 plus tard ; soft≠flip.
+
+## Point d’étape (2026-12-06 soir+13) — **PTX wipe≡offset ; decomp embed+attn0 ; MODE1+emb=rank-foe**
+
+PTX `k_ink_attn_res_3x_cat_rms` `%rs5` : `setp.eq %rs5,0` → `selp offset=ctaid.y|0` (RMS
+résidu depth-mix) — **pas** le wipe post-attn FS. `post_qkv` bool = tau `(n+1)/8192` → **no-op**
+@n≤135. Amplify wipe `LOCAL_ATTN_SCALE_LAYER=0` ×2..8 : meanq≈base — **direction embed**, pas
+échelle attn. `attn0` identique base/keep/emb (corr=1) ; keep change **moe0** (‖‖ 1.37→6.73).
+
+**lstsq decomp** mix*=inq*/q_norm sur prelude FS : span max↔mix* **0.70–0.92** (contenu sous-couches
+faux, pas seulement mix). Coefs typiques : **embed>0**, **attn0≫0**, **moe0 souvent <0**.
+
+**Corr multi-pos meanq** (qp∈{0,1,2,4,8,14}) :
+| config | meanq | q0 | q8 | note |
+|---|---|---|---|---|
+| base HF | 0.686 | 0.884 | 0.615 | |
+| emb05 | 0.766 | 0.773 | 0.838 | |
+| emb05+gate_bias1 | **0.774** | 0.802 | 0.838 | |
+| `SCONV_MODE_LOCAL=1` | 0.692 | **0.914** | 0.649 | |
+| **m1+emb05** | **0.780** | 0.795 | 0.843 | |
+| m1+emb05+gate | **0.783** | 0.808 | 0.845 | best tenseur |
+| L0_KEEP / BLOCK | 0.771 | 0.764 | 0.839 | |
+
+**Ranking hybrid** (défaut land ; HF = tenseurs) — m1+emb **casse** @8 (2140≈−2) :
+| combo | @8 | @32 | @80 | @135 |
+|---|---|---|---|---|
+| base hybrid | 10.2 | 14.8 | 19.8 | 17.5 |
+| emb05 | 8.8 | **17.4** | 20.1 | 22.2 |
+| emb05+gate_scale0.85 | 7.1 | 16.1 | 20.1 | **23.0** |
+| L0_KEEP / emb035 (HF) | — | ↓ | ↓ | peak≈23.2 |
+
+2140 **hors top-32** ; soft wipe/MODE1/emb = compensation.
+
+`MOE_SF4_INTERLEAVE` meanq **0.705** (sans emb) mais @32 2140→**6.7** — rank-foe.
+PTX `sconv4_seq` = mode0 `(x+conv)/√5` ; L0 Wq Q8_ROW gemv≡FS digit-perfect @pos0.
+Probe visit0 NO-GO (`DUMP_VISIT=0` off ; logs visit 5+ only).
+
+Hook `INK_L0_MOE_CUR_KEEP` (MoE cur keep, stream wipe) : meanq↓ ; @32 2140≈18.3.
+⇒ benefit keep/emb = **stream** L1+, pas MoE0 seul. Soft emb05gs @135 **23.0** hors top-32
+(#32≈23.5). Suite : trajectoire multi-pos L0–4 / MoE body vs Strata, pas land soft.
+
+## Point d’étape (2026-12-06 soir+12) — **peak pos0-only ; L0 wipe toxic multi-pos ; land≠flip**
+
+`REL_SCALE_LOCAL=f` **seul = no-op** (`REL_SCALE`+flag). Stars MINCTX **10–15** (qp9–14) dumpés.
+
+**Corr multi-pos mean q** (qp∈{0,1,2,4,8,14}) — critère prioritaire vs pos0 seul :
+| config | meanq | q0 | q8 | q14 |
+|---|---|---|---|---|
+| base HF | **0.686** | 0.884 | 0.615 | 0.510 |
+| sf4m1+REL0.65 (« peak ») | ↓pos0-only | **0.923** | 0.631 | 0.511 |
+| MODE1 / mlp1 / route / SF4 | ≈0.68–0.69 | ↑q0 | ≈base | |
+| `SKIP_ATTN_LAYER=0` | **0.757** | 0.747 | **0.829** | 0.586 |
+| `L0_KEEP_RES` / `BLOCK_KEEP` | **0.771** | 0.764 | **0.839** | 0.592 |
+
+⇒ Soft « peak » / asconv / MoE shrink = **false-friends pos0** (cassent la trajectoire).
+Seul levier multi-pos fort = **neutraliser le wipe L0** (keep-res / sa0) — encore
+false-friend ranking (@8 L0keep 2140≈8.7 ; @32↓). Contenu attn L0 ≠ Strata.
+
+**inq* @L5p0** : q/gate/rel≡ST ; y0.88. Gate fermé = in_q. las≡asc post-sconv.
+
+**Ranking** (ne pas lander) :
+| combo | @8 | @32 | @80 | @135 |
+|---|---|---|---|---|
+| base | 6.4 | 14.8 | — | 19.9 |
+| mlp1+route0.5 | 14.1 | 14.6 best=63 | 20.9 | 20.6 |
+| L4_0+mlp1+route | 14.4 | 14.5 | 20.6 | 21.1 |
+| +asc0.7 | 15.1 | **14.7↓** | — | **22.1** |
+| L0_KEEP_RES | 8.7 | 13.9 | 17.8 | **22.6** | tenseur↑ / rank multi-n fragile |
+
+`DUMP_TOP` land@135 : **2140 hors top-32** (#1=220@28.9 … #32@24.9).
+L0keep@135 : 2140≈22.6 gap≈5.8 (mieux que land) mais @8/@32↓.
+
+Hook `INK_L0_EMBED_MIX=α` : `x=attn+α·embed` (0≡wipe, 1≡KEEP_RES).
+| α | meanq | @8 | @32 | @135 |
+|---|---|---|---|---|
+| 0 | 0.686 | 6.4 | 14.8 | 19.9 |
+| 0.5 | **0.766** | 9.5 | **14.8** | **22.8** |
+| 1.0 | 0.771 | 8.7 | 13.9 | 22.6 |
+
+α≈0.5 = meilleur compromis multi-n+tenseur vu ; 2140 **toujours hors top-32**.
+
+Suite : corriger **contenu attn L0** (SWA/hyp ≠ flint) ; soft embed-mix = compensation.
+
+## Point d’étape (2026-12-06 soir+11) — **rel local trop fort ; plafond q≈0.924 ; dual≈20.6**
+
+Hooks : `INK_SCONV_X_COEF`[+`_LOCAL`/`_ATTN`/`_MLP`], `INK_GATE_LOGIT_{BIAS,SCALE}`,
+`INK_SKIP_REL_LOCAL`, `INK_REL_SCALE`[+`_LOCAL`] ; dump `*_gate.f32` sous `DUMP_ATTN_ALL`.
+
+**Corr L5p0@pos0** :
+| levier | q | y | note |
+|---|---|---|---|
+| base HF | 0.887 | 0.790 | |
+| `SF4_ONLY`+`SCONV_MODE=1` | 0.918 | 0.849 | MoE soft |
+| +`REL_SCALE_LOCAL≈0.55–0.65` | **0.924** | **0.855** | **nouveau plafond** |
+| `GATE_LOGIT_SCALE≈0.85`+sf4m1 | 0.916 | 0.852 | micro |
+| `SF4_TRANSPOSE` / `X_COEF` | ≤0.891 | — | false-friends / mono→MODE1 |
+
+**Rel** : scale locale <1 remonte q/y (FS rel L0–4 trop fort vs Strata). Skip total local
+aide q mais blesse y sous sf4m1. **Gate** trop fermé (mean −2.67 vs ST −1.38) = symptôme
+`in_q` (rms 1.25 vs star 0.97) ; `GATE_BIAS` = rank false-friend.
+
+**Ranking @135** (HF) :
+| combo | 2140 | best | note |
+|---|---|---|---|
+| base | 19.9 | 220 | |
+| `MLP_MODE1`+route0.5 | 20.61 | 220 | landable-ish |
+| +`REL_SCALE_LAYER=4,0` | 21.07 | 220 | |
+| +`ATTN_SCONV_SCALE_LOCAL=0.7` | **22.10** | 220 | asconv trop fort |
+| +scale0.5 | **23.18** | 220 | corr↓ |
+| SKIP/MIX asconv≪1 | 25–26 | ≠220* | false-friend ; *DUMP_TOP |
+
+`INK_DUMP_TOP=1` : best réel souvent ∉ probes (ex. 162174). Gap false-friend≈2–3.
+
+Ablate @135 ≈ **37 s**. MINCTX mid-fire (64–120) → qp=134 toujours.
+
+**Rel** : dump ST=`[24,1025]` biais ; FS `r@proj` corr≈0.895, std 1.4×.
+L1 scale0.5 → y**0.859** ; L4=0 aide rank avec dual. `REL_TRANSPOSE` rank-foe.
+**Prelude decomp** pos0 : coef **moe0≈−0.5** (mix* veut soustraire MoE L0) ;
+peak sf4m1+rs réduit ‖moe0‖ 0.028→0.008.
+
+Suite : corriger MoE L0 (sens) + rel/asconv L0–4 **sans** skip.
+
+## Point d’étape (2026-12-06 soir+10) — **asconv-skip = false-friend tenseur ; MODE=1 corr↑**
+
+Hooks host : `INK_SKIP_ATTN_SCONV_LAYERS` (CSV), `INK_ATTN_SCONV_MIX`[+`_LOCAL`] (0≡skip…1≡full),
+`INK_ATTN_SCONV_MODE` / `INK_MLP_SCONV_MODE` (split de `INK_SCONV_MODE`).
+
+**Ranking smoke-gun (≠land)** : `SKIP_ATTN_SCONV_LOCAL`+`MOE_ROUTE_SCALE=0.5`+inq* → @135 **2140≈26.2** (best=`Ċ`/198, gap≈3.4) ;
+soft `ATTN_SCONV_MIX≈0.06` → **2140≈26.6**. Top-32 = ponctuation (`Ċ , . Ġ`) — 2140 hors top-32.
+
+**Verdict tenseur L5p0@pos0 vs Strata** (critère parité) :
+| levier | q | K | V | y |
+|---|---|---|---|---|
+| base HF | 0.887 | 0.936 | 0.890 | 0.790 |
+| SKIP / MIX asconv local | **0.70** | **0.56–0.65** | **0.42–0.52** | **0.22** |
+| `MOE_ROUTE_SCALE=0.5` / SKIP_MOE | 0.900 | 0.945 | 0.908 | 0.816 |
+| **`SCONV_MODE=1`** (attn+mlp) | **0.914** | **0.952** | **0.914** | **0.842** |
+| `MLP_SCONV_MODE=1` seul | 0.894 | 0.940 | 0.900 | 0.797 |
+
+⇒ **Ne pas lander SKIP/MIX asconv** : ranking false-friend qui **casse** L5↔Strata.
+PTX Strata `k_ink_sconv4_seq` : `(x+conv)*{1/√5 | 1/3}` selon dyn NULL — **mode 0** flint ; le gain MODE=1 est compensatoire (pas l’algèbre Strata littérale).
+
+Meilleur combo **corr-aligné** sans skip asconv : `MLP_SCONV_MODE=1`+`ROUTE=0.5`+inq* → @135 **2140≈20.65** (best=220, gap≈8).
+Plafond corr L5p0 : `SF4_ONLY`+`SCONV_MODE=1` → **q=0.9176 / y=0.8486** (têtes q faibles : 15/3/0/4).
+Corr L5 **décroît** avec pos (qp8 q≈0.61 base / 0.66 MODE=1).
+
+`INK_SCONV_MODE_LOCAL=1` ≡ MODE=1 sur L0–4/local seulement : même corr L5p0 (0.914) que MODE=1 global, ranking @135+inq+route **18.9** < mode0 **20.4** — corr-friend / rank-foe.
+
+Note PTX : `k_ink_moe_reduce8_sconv_m1` = reduce8 + `(x+conv)/√5` + add résidu — **mode 0**, le suffixe `_m1` ≠ `SCONV_MODE=1`.
+`k_ink_sconv4_seq` : scale `1/√5` si dyn=NULL sinon `1/3`.
+
+MoE mass : baisser `MOE_SCALE`/`ROUTE`/`SF4_ONLY`/`MODE=1(mlp)` ↑corr L5 (MoE FS trop fort/faux) ; `moe_*` norms sous MODE=1 s’effondrent (≈SKIP_MOE). Fix = body MoE correct, pas skip.
+
+Dump Strata `MINCTX=135` → qp134 (meta L=135) ; inq* lstsq q←*≈0.994. Override **last-pos only** @135+mlp1+route0.5 → 2140≈20.4 (≠flip).
+`INK_OVERRIDE_NEAREST` (reuse early stars) **pire** @135. Hooks : `SCONV_MODE_LOCAL`, `MLP_SCONV_MIX`, `SKIP_MOE_LAYERS`, `OVERRIDE_NEAREST`.
+
+Suite : fermer gap attn L0–4 (~0.08 restant après MoE soft) **sans** skip asconv ; signal L0 NO-GO.
+
+## Point d’étape (2026-12-06 soir+9) — **multi-visite + ring-check ; flip toujours NO-GO**
+
+`--ring-check 1` (CLI cachée, value=stride) + `--prompt-ids` CSV + `--kv fp8` : **RESULT ok** (KL med 0.028, top-1 86.7% @135, `swa_win=1024`). SWA ring Strata self-consistent — pas le bug.
+
+Overrides multi-couches (`INK_OVERRIDE_LAYERS=5,11,17` + `BY_LAYER`) : dumps visit11/17 minctx 1/2/3/5/9 ; inq* q←*≥0.97 ; attn_y*=`attn_out`.
+@8 HF : inq L5 seul **2140≈13.0** ; multi L5+11+17 **pire** (≈10) ; y* multi ≈9.4. `cur*=inq*/q_norm` (mix* vrai) ≠flip (≤13.5).
+
+@8 **SWA≡full** (n≪1024) ⇒ l’écart L0–4 n’est **pas** la géométrie fenêtre. Soft `LOCAL_ATTN_SCALE` sweep : best **1.20 → 2140≈13.12** (1.15≈12.7) ; +inq* n’améliore pas.
+
+`STRATA_ROUTE_DUMP` : no-op inkling (dir vide). `EXACT=1` : top-1 toujours `import` ; dump MINCTX first-fire toujours brûlé (qp15/L16).
+
+Levier MoE (soir+9b) : env correct = **`INK_MOE_ROUTE_SCALE`** (pas `INK_ROUTE_SCALE` no-op).
+@8 : scale 0.25–4 ⇒ 2140≈14 (défaut 8⇒9.99) ; best reste 220. `INK_SKIP_MOE_LOCAL` @8↑2140≈15.2 mais @32↓ — false-friend.
+@n=1 corr : SKIP_MOE_PRELUDE ≡ SKIP_MOE (q 0.900 / K 0.945 / V 0.908).
+@135 route0.5 : 2140≈20.3 (base 19.6). LOCAL_ATTN_SCALE=1.20 @80↑21.5 ; @135↓.
+
+Bissect attn prelude @135+route0.5 : **`SKIP_ATTN_LAYER=4` ⇒ 2140≈23.0** (best=13, gap≈5.9) — ranking-only ; **corr L5↓**.
+Sous-module ranking : `SKIP_ATTN_SCONV_LOCAL`+route0.5+inq* → 2140≈26.2 — **false-friend tenseur** (soir+10).
+
+## Point d’étape (2026-12-06 soir+8) — **plafond L5 ≠ flip 2140**
+
+Hooks ceiling (`ink_forward.c`) : `INK_OVERRIDE_{INQ,INK,INV,CUR,ATTN_Y}_{FILE,DIR}` + `POS`/`ALL_POS`/`LAYER`/`PASS`.  
+`CUR` doit aussi écrire `inp_sa` (snapshot pré-norme) sinon no-op sur `x+attn`.
+
+Sous `INK_DYN_SCONV_HF=1` @8 :
+| mode | best | 2140 | note |
+|---|---|---|---|
+| base HF | 220 | **6.45** | K/V L5≈0.935/0.889 |
+| inq* multi-pos | 1377 | **14.22** | q/sink digit↔ST @pos couverts |
+| cur*+inq* (échelle ‖cur_FS‖) | 17 | **12.60** | direction mix*=inq*/w |
+| +attn_out ST | 16 | 9–13 | post-gate y |
+| +QKV stars | 16 | ~11–12 | ink*/inv* last-tok |
+| +SKIP_MOE | 220 | **13.93** | pas de flip |
+
+⇒ **matcher L5 (q/K/V/y/cur-dir) ne bascule pas 2140**. Bloqueur = trajectoire L0–4 (contenu) + suite L5 MoE / L6+.  
+Dump L0 raw : `DUMP_VISIT=0` → dir vide (reconfirmé). `STRATA_INK_HASH=1` émet des XXH64/visit mais pas de tenseurs.  
+SASS sm120 : `cuobjdump -sass` no-op sur sm_120 (outil host) ; scale 1/√128 déjà fermé.
+
+Soft L0–4 (pas un land) : `INK_LOCAL_ATTN_SCALE≈1.15` sous HF remonte 2140 @8≈12.9 / @80≈**21.13** (gap≈8) — meilleur levier logit court sans flip.  
+`INK_MOE_SCALE` / `ROUTE_SCALE` / `SF4_ONLY` : + marginal ou bruit (@135 SF4+LOCAL → 2140≈18.7 < hybrid 19.9).
+
+L0 signal : `DUMP_VISIT=0` + `NEEDLE=0:0` → raw vide (needle = mass/oracle only).  
+`STRATA_INK_HASH` : 212 champs ; XXH64 des dumps visit5 **absents** de la ligne.  
+SWA PTX sm120 : scale `1/√128`, win imm 1024, softmax via `1/ln2` — pas d’écart d’échelle évident.
+
+Suite : contenu attn0/MoE0 ≠ FS/flint (oracle inq*) ; ne pas lander overrides L5 ni soft scale.
+
+## Point d’étape (2026-12-06 soir+7) — **L11 inq* + route≠flip**
+
+Visit11 qp0 : q **0.756** K **0.714** V **0.357** sink **0.903** (pire que L5).  
+inq* L11 : q_hat↔ST **0.988** mais inq↔* **0.499** / cur↔* **0.398** (L5 : 0.827 / 0.537).  
+Gap résiduel **s’aggrave** avant la loop ; pas un bug Wq L11.
+
+`ROUTE_SCALE` @8 : 2140 logit ↑ à bas scale (≈14 vs 9) mais best reste **220** (gap≈−12..−15).  
+`SINK_SCALE` / `SKIP_SINK` @qp0 L5 : neutre ou pire. SWA SASS scale=1/√128 confirmé.
+
+Suite : contenu L0–4 (dump L0 toujours NO-GO) ; ne pas lander route/sink scale.
+
+## Point d’étape (2026-12-06 soir+6) — **hyps runtime fermées @qp0**
+
+SQ-15 inkling 0.1.73 relancé (chunk=1 + probe). Corrs inchangées : q **0.888** K **0.933** V **0.887**.
+
+Fermé (bit-identiques ou no-op vs hybrid défaut @qp0) :
+- `STRATA_INK_EXACT=1` (pos0 K/V hy↔ex≈1 ; diverge seulement multi-pos)
+- `ADAPT_FETCH=0` / `SM120_PERF=0` / `INK_SM120=0` / `M1_TC=0`
+- `KV=fp16` vs `fp8` (corr≥0.9997, FS inchangé)
+- `INK_ATTN_SCALE=inv_d` → **pire** (confirme 1/√d)
+- `STRATA_DUMP_MOE_INPUT` absent du binaire inkling
+
+MoE léger + seulement : `ROUTE_SCALE=0.5` / `SKIP_MOE` → q≈**0.90** K≈**0.945** V≈**0.908** — pas un land.
+
+Suite : signal L0 Strata toujours NO-GO ; piste SWA `k_ink_flash_swa_tree_shared` ≠ FS/flint (sources inkling absentes du tree).  
+Diag : `docs/diag/residual-l0-closed-hyps.txt`.
+
+## Point d’étape (2026-12-06 soir+5) — **résiduel L0–4 : pas un reweight**
+
+Algèbre prelude OK : `curL5 = Σ(attn_i+moe_i)` (wipe L0).  
+`inq*` @qp0 : base **0.827** ; `SKIP_MOE` **0.845** (petit +) ; SA0 / `L0_KEEP_RES` **↓**.  
+
+Lstsq `mix*=star/q_norm` : span(11)↔mix* **0.918** mais oracle Wq(recon)→q↔ST seulement **0.917** (base 0.888).  
+Repondérer les deltas FS **ne suffit pas** — il manque des directions (surtout **attn0** / MoE0) absentes des vecteurs actuels.
+
+GQA kernel toujours OK. Suite : signal Strata L0 ou hyp Q8/SWA locale ≠ flint.
+
+Diag : `docs/diag/residual-l0-inq-oracle.txt`.
+
+---
+
+## Point d’étape (2026-12-06 soir+4) — **GQA kernel OK ; gap = résiduel**
+
+Replay Python `ink_attn_gqa` @L5p0 pos0 avec **q/K/V/sink Strata** + `σ(gate)` :
+`y·σ(g) ↔ attn_out = **0.9967**` (sans rel). `mass64` = masse **token** (=1−sink).  
+Avec tenseurs FS : y↔ST **0.80** alors que q/K/V≈0.89 — écart **aval des inputs**, pas du kernel scores/GQA/sink.
+
+`+ FS rel` sous inputs ST **casse** (0.937) : `r` FS (mauvais `in_q`) non landable ; `SKIP_REL` n’aide pas non plus sous inputs FS.
+
+SA0/SA1 sous HF+spec @qp≤8 **cassent** K/V pos0 (0.93→0.68) — false-friends tensoriels (le ↑q last-pos @135 SKIP reste un autre régime).  
+`SKIP_MOE` reste le meilleur K/V pos0 (0.946/0.909) ; ne ferme pas la dérive pos1.
+
+Dump L0 Strata : **toujours NO-GO**. Suite = contenu résiduel L0–4 (≠ kernel attn).  
+Diag : `docs/diag/l5-gqa-kernel-replay.txt`.
+
+---
+
 ## Point d’étape (2026-12-06 soir) — **biais V_pre corrigé**
 
 **Mesure fausse** : `corr_v_stages.py` / handoff comparaient FS **`V_pre`** (pré-`kv_sconv_dynamic`, pré-`value_rms`) à Strata **`V[0]`** (POST-sconv + POST-rms, cache KV, `--kv fp8`). Ce plafond **0.693** ne peut **pas** atteindre 0.98 même si `V_pre` est exact — V_pre est **identique** sous old/hybrid/HF.

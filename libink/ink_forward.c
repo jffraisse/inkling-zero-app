@@ -743,7 +743,13 @@ static float *post_sconv_slot(float *base, int layer, int pass, int is_mlp) {
   return base + idx * stride;
 }
 
-static void hidden_sconv_res(const float *w, float *x, float *state, float *tmp) {
+static int layer_is_local(int layer);
+
+/* is_mlp: 0=attn_sconv, 1=mlp_sconv. layer for optional LOCAL mode.
+ * Modes: INK_SCONV_MODE, or INK_ATTN_SCONV_MODE / INK_MLP_SCONV_MODE;
+ * INK_SCONV_MODE_LOCAL=f applies only when layer_is_local(layer). */
+static void hidden_sconv_res(const float *w, float *x, float *state, float *tmp,
+                             int is_mlp, int layer) {
   int i;
   float scale = INK_SCONV_SCALE;
   int mode = 0; /* 0: (x+conv)*s  1: conv only *s  2: (x+conv)  3: x*s + conv */
@@ -752,21 +758,62 @@ static void hidden_sconv_res(const float *w, float *x, float *state, float *tmp)
     return;
 #ifndef INK_FREESTANDING
   {
-    static int cached_mode = -1;
+    static int cached_mode = -1, cached_attn = -2, cached_mlp = -2;
+    static int cached_local = -2;
     static float cached_scale = -1.0f;
     static int cached_rev = 0;
     if (cached_mode < 0) {
       const char *m = getenv("INK_SCONV_MODE");
+      const char *ma = getenv("INK_ATTN_SCONV_MODE");
+      const char *mm = getenv("INK_MLP_SCONV_MODE");
+      const char *ml = getenv("INK_SCONV_MODE_LOCAL");
       cached_mode = (m && m[0]) ? atoi(m) : 0;
+      cached_attn = (ma && ma[0]) ? atoi(ma) : -1;
+      cached_mlp = (mm && mm[0]) ? atoi(mm) : -1;
+      cached_local = (ml && ml[0]) ? atoi(ml) : -1;
       cached_scale = getenv("INK_SCONV_NOSCALE") ? 1.0f : INK_SCONV_SCALE;
       cached_rev = getenv("INK_POST_SCONV_REVERSE") ? 1 : 0;
     }
-    mode = cached_mode;
+    if (is_mlp && cached_mlp >= 0)
+      mode = cached_mlp;
+    else if (!is_mlp && cached_attn >= 0)
+      mode = cached_attn;
+    else if (cached_local >= 0 && layer_is_local(layer))
+      mode = cached_local;
+    else
+      mode = cached_mode;
     scale = cached_scale;
     force_rev = cached_rev;
   }
 #endif
+  (void)is_mlp;
+  (void)layer;
   ink_sconv_step_ex(w, INK_HIDDEN, x, state, tmp, force_rev);
+#ifndef INK_FREESTANDING
+  /* Soft residual keep: x' = (a*x + conv)*s. a=1≡mode0, a=0≡mode1.
+   * INK_SCONV_X_COEF=a ; optional INK_SCONV_X_COEF_LOCAL=1 (local only);
+   * INK_SCONV_X_COEF_ATTN / _MLP override per path when set. */
+  {
+    const char *xc = NULL;
+    int apply = 1;
+    if (is_mlp && getenv("INK_SCONV_X_COEF_MLP"))
+      xc = getenv("INK_SCONV_X_COEF_MLP");
+    else if (!is_mlp && getenv("INK_SCONV_X_COEF_ATTN"))
+      xc = getenv("INK_SCONV_X_COEF_ATTN");
+    else if (getenv("INK_SCONV_X_COEF"))
+      xc = getenv("INK_SCONV_X_COEF");
+    else
+      apply = 0;
+    if (apply && getenv("INK_SCONV_X_COEF_LOCAL") && !layer_is_local(layer))
+      apply = 0;
+    if (apply && xc && xc[0]) {
+      float a = (float)atof(xc);
+      for (i = 0; i < INK_HIDDEN; i++)
+        x[i] = (a * x[i] + tmp[i]) * scale;
+      return;
+    }
+  }
+#endif
   for (i = 0; i < INK_HIDDEN; i++) {
     if (mode == 1)
       x[i] = tmp[i] * scale;
@@ -923,12 +970,13 @@ static int gemv_q_or_bf16(const uint8_t *W, size_t bytes, int rows, int cols,
  * Quartz: (u+conv)/sqrt(9) with dyn; static [4,C] oldest-first (tap3=curr);
  * dyn from weight_proj is head-major [h][lag] with lag0=curr.
  *
- * Default = hybrid (ggml static + head-major dyn). Legacy tap-major dyn
- * destroyed K heads 2/3/7 vs Strata at L5 pos0 (corr 0.85→negative).
+ * Default = HF (lag0=curr on static_w[4,C] + head-major dyn). Pack SQ-15
+ * static_w is lag0=current; hybrid (ggml tap3=curr) under-aligns K/V vs Strata.
+ * Legacy tap-major dyn destroyed K heads 2/3/7 vs Strata at L5 pos0.
  * Ablations (host):
  *   INK_DYN_SCONV_OLD    — legacy tap-major dyn (pre-fix)
- *   INK_DYN_SCONV_HF     — lag0=curr on static too + head-major dyn
- *   INK_DYN_SCONV_HYBRID — explicit alias of default
+ *   INK_DYN_SCONV_HF     — explicit alias of default
+ *   INK_DYN_SCONV_HYBRID — ggml static tap3=curr + head-major dyn
  *   INK_DYN_SCONV_LLAMA  — ggml static + dyn tap-major
  *   INK_DYN_SCONV_LAG0   — lag0=curr static + dyn tap-major
  *   INK_DYN_SCONV_STATE_REV — with HF/hybrid/lag0: read state oldest-first
@@ -937,7 +985,7 @@ static void kv_sconv_dynamic(const float *static_w, const float *dyn32,
                              float *x, float *state, float *tmp) {
   int c, lag, h;
   const float inv = 1.0f / 3.0f; /* 1/sqrt(2*4+1) */
-  int mode = 2; /* default hybrid */
+  int mode = 1; /* default HF — pack static_w lag0=curr */
   int state_rev = 0;
   if (!static_w || !dyn32 || !x || !state || !tmp)
     return;
@@ -958,7 +1006,7 @@ static void kv_sconv_dynamic(const float *static_w, const float *dyn32,
       else if (getenv("INK_DYN_SCONV_LAG0"))
         cached = 4;
       else
-        cached = 2;
+        cached = 1; /* pack-faithful HF */
       rev_cached = getenv("INK_DYN_SCONV_STATE_REV") ? 1 : 0;
     }
     mode = cached;
@@ -1609,6 +1657,132 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
     }
     memcpy(xn, in_q, (size_t)INK_HIDDEN * sizeof(float));
 #ifndef INK_FREESTANDING
+    /* Ceiling diag: replace residual cur (x) and/or post-norm in_q/in_k/in_v.
+     * INK_OVERRIDE_CUR_FILE replaces x (residual) — needed because in_q*
+     * alone leaves x+attn on the wrong stream.
+     * Layer select: INK_OVERRIDE_LAYER (default 5) OR INK_OVERRIDE_LAYERS=5,11,17
+     * Pass: INK_OVERRIDE_PASS (default 0).
+     * Dirs: flat …/qp{pos}.f32 ; with INK_OVERRIDE_BY_LAYER=1 → …/L{layer}/qp{pos}.f32 */
+    {
+      const char *ovcur = getenv("INK_OVERRIDE_CUR_FILE");
+      const char *ovcur_dir = getenv("INK_OVERRIDE_CUR_DIR");
+      const char *ovq = getenv("INK_OVERRIDE_INQ_FILE");
+      const char *ovk = getenv("INK_OVERRIDE_INK_FILE");
+      const char *ovv = getenv("INK_OVERRIDE_INV_FILE");
+      const char *ovq_dir = getenv("INK_OVERRIDE_INQ_DIR");
+      const char *ovk_dir = getenv("INK_OVERRIDE_INK_DIR");
+      const char *ovv_dir = getenv("INK_OVERRIDE_INV_DIR");
+      const char *ov_layers = getenv("INK_OVERRIDE_LAYERS");
+      int ov_layer = getenv("INK_OVERRIDE_LAYER")
+                         ? atoi(getenv("INK_OVERRIDE_LAYER"))
+                         : 5;
+      int ov_pass = getenv("INK_OVERRIDE_PASS")
+                        ? atoi(getenv("INK_OVERRIDE_PASS"))
+                        : 0;
+      int ov_pos = getenv("INK_OVERRIDE_POS") ? atoi(getenv("INK_OVERRIDE_POS"))
+                                              : 0;
+      int ov_all_pos = getenv("INK_OVERRIDE_ALL_POS") != NULL || ovq_dir ||
+                       ovk_dir || ovv_dir || ovcur_dir;
+      int ov_by_layer = getenv("INK_OVERRIDE_BY_LAYER") != NULL;
+      int layer_ok = 0;
+      if (ov_layers && ov_layers[0]) {
+        const char *p = ov_layers;
+        while (*p) {
+          int v = 0;
+          while (*p == ' ' || *p == ',')
+            p++;
+          if (!*p)
+            break;
+          while (*p >= '0' && *p <= '9')
+            v = v * 10 + (*p++ - '0');
+          if (v == layer)
+            layer_ok = 1;
+        }
+      } else {
+        layer_ok = (layer == ov_layer);
+      }
+      if ((ovcur || ovcur_dir || ovq || ovk || ovv || ovq_dir || ovk_dir ||
+           ovv_dir) &&
+          layer_ok && pass == ov_pass && (ov_all_pos || pos == ov_pos)) {
+        FILE *of;
+        char pbuf[288];
+        if (ovcur_dir) {
+          int tpos = pos;
+          for (;;) {
+            if (ov_by_layer)
+              snprintf(pbuf, sizeof(pbuf), "%s/L%d/qp%d.f32", ovcur_dir, layer,
+                       tpos);
+            else
+              snprintf(pbuf, sizeof(pbuf), "%s/qp%d.f32", ovcur_dir, tpos);
+            if ((of = fopen(pbuf, "rb"))) {
+              if (fread(x, sizeof(float), (size_t)INK_HIDDEN, of) ==
+                  (size_t)INK_HIDDEN)
+                memcpy(inp_sa, x, (size_t)INK_HIDDEN * sizeof(float));
+              fclose(of);
+              break;
+            }
+            if (!getenv("INK_OVERRIDE_NEAREST") || tpos <= 0)
+              break;
+            tpos--;
+          }
+        } else if (ovcur && (of = fopen(ovcur, "rb"))) {
+          if (fread(x, sizeof(float), (size_t)INK_HIDDEN, of) ==
+              (size_t)INK_HIDDEN)
+            memcpy(inp_sa, x, (size_t)INK_HIDDEN * sizeof(float));
+          fclose(of);
+        }
+        if (ovq_dir) {
+          int tpos = pos;
+          for (;;) {
+            if (ov_by_layer)
+              snprintf(pbuf, sizeof(pbuf), "%s/L%d/qp%d.f32", ovq_dir, layer,
+                       tpos);
+            else
+              snprintf(pbuf, sizeof(pbuf), "%s/qp%d.f32", ovq_dir, tpos);
+            if ((of = fopen(pbuf, "rb"))) {
+              if (fread(in_q, sizeof(float), (size_t)INK_HIDDEN, of) ==
+                  (size_t)INK_HIDDEN)
+                memcpy(xn, in_q, (size_t)INK_HIDDEN * sizeof(float));
+              fclose(of);
+              break;
+            }
+            /* INK_OVERRIDE_NEAREST: reuse previous star when qp missing. */
+            if (!getenv("INK_OVERRIDE_NEAREST") || tpos <= 0)
+              break;
+            tpos--;
+          }
+        } else if (ovq && (of = fopen(ovq, "rb"))) {
+          if (fread(in_q, sizeof(float), (size_t)INK_HIDDEN, of) ==
+              (size_t)INK_HIDDEN)
+            memcpy(xn, in_q, (size_t)INK_HIDDEN * sizeof(float));
+          fclose(of);
+        }
+        if (ovk_dir) {
+          if (ov_by_layer)
+            snprintf(pbuf, sizeof(pbuf), "%s/L%d/qp%d.f32", ovk_dir, layer,
+                     pos);
+          else
+            snprintf(pbuf, sizeof(pbuf), "%s/qp%d.f32", ovk_dir, pos);
+          ovk = pbuf;
+        }
+        if (ovk && (of = fopen(ovk, "rb"))) {
+          (void)fread(in_k, sizeof(float), (size_t)INK_HIDDEN, of);
+          fclose(of);
+        }
+        if (ovv_dir) {
+          if (ov_by_layer)
+            snprintf(pbuf, sizeof(pbuf), "%s/L%d/qp%d.f32", ovv_dir, layer,
+                     pos);
+          else
+            snprintf(pbuf, sizeof(pbuf), "%s/qp%d.f32", ovv_dir, pos);
+          ovv = pbuf;
+        }
+        if (ovv && (of = fopen(ovv, "rb"))) {
+          (void)fread(in_v, sizeof(float), (size_t)INK_HIDDEN, of);
+          fclose(of);
+        }
+      }
+    }
     if (dump_prelude && layer == 5 && pass == 0) {
       char path[160];
       FILE *f;
@@ -1649,11 +1823,34 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
       int did_attn = 0;
       int win = layer_is_local(layer) ? INK_LOCAL_WINDOW : 0;
 #ifndef INK_FREESTANDING
-      /* Ablation: skip attention body for one layer (keep MoE / bank push). */
-      if (getenv("INK_SKIP_ATTN_LAYER") &&
-          atoi(getenv("INK_SKIP_ATTN_LAYER")) == layer) {
-        /* leave x unchanged; still allow MoE + block bank push below. */
-        did_attn = 1;
+      /* Ablation: skip attention body for layer(s) (keep MoE / bank push).
+       * INK_SKIP_ATTN_LAYER=N or INK_SKIP_ATTN_LAYERS=0,2,4 */
+      {
+        int skip_attn = 0;
+        if (getenv("INK_SKIP_ATTN_LAYER") &&
+            atoi(getenv("INK_SKIP_ATTN_LAYER")) == layer)
+          skip_attn = 1;
+        if (!skip_attn && getenv("INK_SKIP_ATTN_LAYERS")) {
+          const char *p = getenv("INK_SKIP_ATTN_LAYERS");
+          while (*p) {
+            int v = 0;
+            while (*p == ' ' || *p == ',')
+              p++;
+            if (!*p)
+              break;
+            while (*p >= '0' && *p <= '9')
+              v = v * 10 + (*p++ - '0');
+            if (v == layer)
+              skip_attn = 1;
+          }
+        }
+        if (skip_attn) {
+          /* leave x unchanged; still allow MoE + block bank push below. */
+          did_attn = 1;
+        }
+      }
+      if (did_attn) {
+        /* already skipped */
       } else
 #endif
       if (kv) {
@@ -1737,9 +1934,19 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
 #endif
           /* Local: depthwise k/v sconv. Global: static_w + weight_proj. */
 #ifndef INK_FREESTANDING
+          /* Ablation: clip/rms BEFORE sconv (flint/Strata PTX = after). */
+          if (getenv("INK_CLIP_BEFORE_SCONV")) {
+            ink_attn_scale_l2_clip(q, q_clip_scale, INK_N_HEAD_Q, INK_HEAD_DIM,
+                                   INK_QK_CLIP);
+            ink_attn_l2_clip(k, INK_N_HEAD_KV, INK_HEAD_DIM, INK_QK_CLIP);
+            if (!getenv("INK_SKIP_V_RMS"))
+              ink_value_rms_norm(v, INK_N_HEAD_KV, INK_HEAD_DIM, 1e-6f);
+          }
           if (getenv("INK_SKIP_SCONV") || getenv("INK_SKIP_KV_SCONV") ||
               (getenv("INK_SKIP_KV_SCONV_L0") && layer == 0) ||
-              (getenv("INK_SKIP_KV_SCONV_LOCAL") && layer_is_local(layer))) {
+              (getenv("INK_SKIP_KV_SCONV_LOCAL") && layer_is_local(layer)) ||
+              (getenv("INK_SKIP_KV_SCONV_LAYER") &&
+               atoi(getenv("INK_SKIP_KV_SCONV_LAYER")) == layer)) {
             /* leave k/v as gemv output */
           } else
 #endif
@@ -1794,22 +2001,74 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
             }
           }
 #endif
-          ink_attn_scale_l2_clip(q, q_clip_scale, INK_N_HEAD_Q, INK_HEAD_DIM,
-                                 INK_QK_CLIP);
-          ink_attn_l2_clip(k, INK_N_HEAD_KV, INK_HEAD_DIM, INK_QK_CLIP);
 #ifndef INK_FREESTANDING
-          if (!getenv("INK_SKIP_V_RMS"))
+          if (!getenv("INK_CLIP_BEFORE_SCONV"))
 #endif
-            ink_value_rms_norm(v, INK_N_HEAD_KV, INK_HEAD_DIM, 1e-6f);
+          {
+            ink_attn_scale_l2_clip(q, q_clip_scale, INK_N_HEAD_Q, INK_HEAD_DIM,
+                                   INK_QK_CLIP);
+            ink_attn_l2_clip(k, INK_N_HEAD_KV, INK_HEAD_DIM, INK_QK_CLIP);
+#ifndef INK_FREESTANDING
+            if (!getenv("INK_SKIP_V_RMS"))
+#endif
+              ink_value_rms_norm(v, INK_N_HEAD_KV, INK_HEAD_DIM, 1e-6f);
+          }
 
           if (wr &&
 #ifndef INK_FREESTANDING
               !getenv("INK_SKIP_REL") &&
+              !(getenv("INK_SKIP_REL_LOCAL") && layer_is_local(layer)) &&
+              !(getenv("INK_SKIP_REL_LAYER") &&
+                atoi(getenv("INK_SKIP_REL_LAYER")) == layer) &&
 #endif
               ink_bf16_gemv(wr, wr_n, INK_N_HEAD_Q * INK_D_REL, INK_HIDDEN, in_q,
                             r_all) == 0) {
             ink_attn_scale_l2_clip(r_all, r_clip_scale, INK_N_HEAD_Q, INK_D_REL,
                                    INK_REL_CLIP);
+#ifndef INK_FREESTANDING
+            /* Soft rel: INK_REL_SCALE=f ; optional INK_REL_SCALE_LOCAL=1.
+             * INK_REL_SCALE_LAYER=L,f or CSV L,f:L2,f2… overrides per layer. */
+            {
+              const char *rsl = getenv("INK_REL_SCALE_LAYER");
+              const char *rs = getenv("INK_REL_SCALE");
+              float s = 1.0f;
+              int apply = 0;
+              if (rsl && rsl[0]) {
+                const char *p = rsl;
+                while (*p) {
+                  int tl = 0;
+                  float tf = 1.0f;
+                  while (*p == ' ' || *p == ':')
+                    p++;
+                  if (!*p)
+                    break;
+                  while (*p >= '0' && *p <= '9')
+                    tl = tl * 10 + (*p++ - '0');
+                  if (*p == ',')
+                    p++;
+                  tf = (float)atof(p);
+                  while (*p && *p != ':')
+                    p++;
+                  if (tl == layer) {
+                    s = tf;
+                    apply = 1;
+                    break;
+                  }
+                }
+              }
+              if (!apply && rs && rs[0]) {
+                int only_loc = getenv("INK_REL_SCALE_LOCAL") != NULL;
+                if (!only_loc || layer_is_local(layer)) {
+                  s = (float)atof(rs);
+                  apply = 1;
+                }
+              }
+              if (apply && s != 1.0f) {
+                for (i = 0; i < INK_N_HEAD_Q * INK_D_REL; i++)
+                  r_all[i] *= s;
+              }
+            }
+#endif
             st->layers_with_rel++;
           } else {
             memset(r_all, 0,
@@ -1833,14 +2092,46 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
             if (wsink &&
 #ifndef INK_FREESTANDING
                 !getenv("INK_SKIP_SINK") &&
+                !(getenv("INK_SKIP_SINK_LOCAL") && layer_is_local(layer)) &&
+                !(getenv("INK_SKIP_SINK_LAYER") &&
+                  atoi(getenv("INK_SKIP_SINK_LAYER")) == layer) &&
 #endif
                 sink_n >= (size_t)INK_N_HEAD_Q * INK_HIDDEN * sizeof(float)) {
               float sink_scale = 1.0f;
+              const float *sink_src = in_q;
 #ifndef INK_FREESTANDING
               {
                 const char *ss = getenv("INK_SINK_SCALE");
                 if (ss && ss[0])
                   sink_scale = (float)atof(ss);
+                /* INK_SINK_SCALE_LAYER=L,f or CSV L,f:L2,f2… per-layer scale. */
+                {
+                  const char *sl = getenv("INK_SINK_SCALE_LAYER");
+                  if (sl && sl[0]) {
+                    const char *p = sl;
+                    while (*p) {
+                      int tl = 0;
+                      float tf = 1.0f;
+                      while (*p == ' ' || *p == ':')
+                        p++;
+                      if (!*p)
+                        break;
+                      while (*p >= '0' && *p <= '9')
+                        tl = tl * 10 + (*p++ - '0');
+                      if (*p == ',')
+                        p++;
+                      tf = (float)atof(p);
+                      while (*p && *p != ':' && *p != ' ')
+                        p++;
+                      if (tl == layer)
+                        sink_scale *= tf;
+                    }
+                  }
+                }
+                /* Ablation: sink from residual x (pre-norm) on local layers —
+                 * probe hyp for fused sink_sconv Strata path. */
+                if (layer_is_local(layer) && getenv("INK_SINK_FROM_X_LOCAL"))
+                  sink_src = x;
               }
 #endif
               for (i = 0; i < INK_N_HEAD_Q; i++) {
@@ -1851,12 +2142,12 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
                   int j;
                   for (j = 0; j < INK_HIDDEN; j++)
                     s += wsink[(size_t)j * (size_t)INK_N_HEAD_Q + (size_t)i] *
-                         in_q[j];
+                         sink_src[j];
                   sink[i] = sink_scale * s;
                 } else
 #endif
                   sink[i] = sink_scale * ink_attn_sink_logit(
-                      wsink + (size_t)i * INK_HIDDEN, in_q, INK_HIDDEN);
+                      wsink + (size_t)i * INK_HIDDEN, sink_src, INK_HIDDEN);
               }
 #ifndef INK_FREESTANDING
               /* INK_DUMP_SINK_LOGITS=<pos> : raw sink logits at that token. */
@@ -1905,11 +2196,80 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
               if (wgate &&
                   gemv_q_or_bf16(wgate, wg_n, INK_Q_DIM, INK_HIDDEN, in_q,
                                  gate) == 0) {
+#ifndef INK_FREESTANDING
+                /* Diagnostic: INK_GATE_LOGIT_BIAS / INK_GATE_LOGIT_SCALE on
+                 * pre-sigmoid logits (L5p0 FS mean≪Strata → σ too closed). */
+                {
+                  const char *gb = getenv("INK_GATE_LOGIT_BIAS");
+                  const char *gs = getenv("INK_GATE_LOGIT_SCALE");
+                  float bias = (gb && gb[0]) ? (float)atof(gb) : 0.0f;
+                  float sc = (gs && gs[0]) ? (float)atof(gs) : 1.0f;
+                  if (bias != 0.0f || sc != 1.0f) {
+                    for (i = 0; i < INK_Q_DIM; i++)
+                      gate[i] = gate[i] * sc + bias;
+                  }
+                }
+#endif
                 for (i = 0; i < INK_Q_DIM; i++) {
                   float g = 1.0f / (1.0f + ink_expf(-gate[i]));
                   attn_y[i] *= g;
                 }
               }
+#ifndef INK_FREESTANDING
+              /* Ceiling: replace post-gate attn_y from Strata attn_out.
+               * Same LAYER / LAYERS / BY_LAYER / ALL_POS as in_q overrides. */
+              {
+                const char *ovy = getenv("INK_OVERRIDE_ATTN_Y_FILE");
+                const char *ovy_dir = getenv("INK_OVERRIDE_ATTN_Y_DIR");
+                const char *ov_layers = getenv("INK_OVERRIDE_LAYERS");
+                int ov_layer = getenv("INK_OVERRIDE_LAYER")
+                                   ? atoi(getenv("INK_OVERRIDE_LAYER"))
+                                   : 5;
+                int ov_pass = getenv("INK_OVERRIDE_PASS")
+                                  ? atoi(getenv("INK_OVERRIDE_PASS"))
+                                  : 0;
+                int ov_pos = getenv("INK_OVERRIDE_POS")
+                                 ? atoi(getenv("INK_OVERRIDE_POS"))
+                                 : 0;
+                int ov_all = getenv("INK_OVERRIDE_ALL_POS") != NULL ||
+                             ovy_dir != NULL;
+                int ov_by_layer = getenv("INK_OVERRIDE_BY_LAYER") != NULL;
+                int layer_ok = 0;
+                if (ov_layers && ov_layers[0]) {
+                  const char *p = ov_layers;
+                  while (*p) {
+                    int v = 0;
+                    while (*p == ' ' || *p == ',')
+                      p++;
+                    if (!*p)
+                      break;
+                    while (*p >= '0' && *p <= '9')
+                      v = v * 10 + (*p++ - '0');
+                    if (v == layer)
+                      layer_ok = 1;
+                  }
+                } else {
+                  layer_ok = (layer == ov_layer);
+                }
+                if ((ovy || ovy_dir) && layer_ok && pass == ov_pass &&
+                    (ov_all || pos == ov_pos)) {
+                  char pbuf[288];
+                  FILE *yf;
+                  if (ovy_dir) {
+                    if (ov_by_layer)
+                      snprintf(pbuf, sizeof(pbuf), "%s/L%d/qp%d.f32", ovy_dir,
+                               layer, pos);
+                    else
+                      snprintf(pbuf, sizeof(pbuf), "%s/qp%d.f32", ovy_dir, pos);
+                    ovy = pbuf;
+                  }
+                  if (ovy && (yf = fopen(ovy, "rb"))) {
+                    (void)fread(attn_y, sizeof(float), (size_t)INK_Q_DIM, yf);
+                    fclose(yf);
+                  }
+                }
+              }
+#endif
 #ifndef INK_FREESTANDING
               /* INK_DUMP_ATTN_TENSORS=<pos>:
                *  - default: L17p2 → /tmp/fs_attn_{q,inq,sink,y,gate}.f32
@@ -1960,6 +2320,15 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
                       if (yf2) {
                         fwrite(attn_y, sizeof(float), (size_t)INK_Q_DIM, yf2);
                         fclose(yf2);
+                      }
+                    }
+                    snprintf(path, sizeof(path),
+                             "/tmp/fs_attn_L%02d_p%d_gate.f32", layer, pass);
+                    {
+                      FILE *gf2 = fopen(path, "wb");
+                      if (gf2) {
+                        fwrite(gate, sizeof(float), (size_t)INK_Q_DIM, gf2);
+                        fclose(gf2);
                       }
                     }
                     if (kf) {
@@ -2042,13 +2411,85 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
                     && !(getenv("INK_SKIP_ATTN_SCONV_LOCAL") &&
                          layer_is_local(layer))
                     && !(getenv("INK_SKIP_ATTN_SCONV_L0") && layer == 0)
+                    && !(getenv("INK_SKIP_ATTN_SCONV_LAYER") &&
+                         atoi(getenv("INK_SKIP_ATTN_SCONV_LAYER")) == layer)
 #endif
                 ) {
+#ifndef INK_FREESTANDING
+                  if (getenv("INK_SKIP_ATTN_SCONV_LAYERS")) {
+                    const char *p = getenv("INK_SKIP_ATTN_SCONV_LAYERS");
+                    int skip_csv = 0;
+                    while (*p) {
+                      int v = 0;
+                      while (*p == ' ' || *p == ',')
+                        p++;
+                      if (!*p)
+                        break;
+                      while (*p >= '0' && *p <= '9')
+                        v = v * 10 + (*p++ - '0');
+                      if (v == layer)
+                        skip_csv = 1;
+                    }
+                    if (skip_csv)
+                      goto after_attn_sconv;
+                  }
+                  /* Soft mix: 0≡skip, 1≡full sconv. INK_ATTN_SCONV_MIX=f
+                   * optional INK_ATTN_SCONV_MIX_LOCAL=1 (local layers only). */
+                  if (getenv("INK_ATTN_SCONV_MIX")) {
+                    int only_local =
+                        getenv("INK_ATTN_SCONV_MIX_LOCAL") != NULL;
+                    if (!only_local || layer_is_local(layer)) {
+                      float m = (float)atof(getenv("INK_ATTN_SCONV_MIX"));
+                      if (m <= 0.0f)
+                        goto after_attn_sconv;
+                      memcpy(tmp, attn_h, (size_t)INK_HIDDEN * sizeof(float));
+                      hidden_sconv_res(
+                          wsconv, attn_h,
+                          post_sconv_slot(post_sconv, layer, pass, 0), xn, 0,
+                          layer);
+                      if (m < 1.0f) {
+                        for (i = 0; i < INK_HIDDEN; i++)
+                          attn_h[i] = tmp[i] + m * (attn_h[i] - tmp[i]);
+                      }
+                      goto after_attn_sconv_scaled;
+                    }
+                  }
+                  /* Advance sconv state but keep Wo residual (≠ SKIP which
+                   * freezes state). Probe: Strata local identity residual? */
+                  if (getenv("INK_ATTN_SCONV_STATE_ONLY") ||
+                      (getenv("INK_ATTN_SCONV_STATE_ONLY_LOCAL") &&
+                       layer_is_local(layer))) {
+                    memcpy(tmp, attn_h, (size_t)INK_HIDDEN * sizeof(float));
+                    hidden_sconv_res(
+                        wsconv, attn_h,
+                        post_sconv_slot(post_sconv, layer, pass, 0), xn, 0,
+                        layer);
+                    memcpy(attn_h, tmp, (size_t)INK_HIDDEN * sizeof(float));
+                    st->layers_with_sconv++;
+                    goto after_attn_sconv;
+                  }
+#endif
                   hidden_sconv_res(wsconv, attn_h,
                                    post_sconv_slot(post_sconv, layer, pass, 0),
-                                   xn);
+                                   xn, 0, layer);
+#ifndef INK_FREESTANDING
+                after_attn_sconv_scaled:
+                  /* Soft: extra gain on post-attn sconv output (local or all).
+                   * INK_ATTN_SCONV_SCALE=f ; optional INK_ATTN_SCONV_SCALE_LOCAL=1 */
+                  if (getenv("INK_ATTN_SCONV_SCALE")) {
+                    int only_local = getenv("INK_ATTN_SCONV_SCALE_LOCAL") != NULL;
+                    if (!only_local || layer_is_local(layer)) {
+                      float g = (float)atof(getenv("INK_ATTN_SCONV_SCALE"));
+                      for (i = 0; i < INK_HIDDEN; i++)
+                        attn_h[i] *= g;
+                    }
+                  }
+#endif
                   st->layers_with_sconv++;
                 }
+#ifndef INK_FREESTANDING
+              after_attn_sconv:;
+#endif
                 {
                   int fresh = block_start;
                   float match = 1.0f;
@@ -2098,6 +2539,20 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
                     if (getenv("INK_NO_ATTN_CLAMP"))
                       do_clamp = 0;
 #endif
+#ifndef INK_FREESTANDING
+                  /* Soft residual: scale local-layer attn_h before residual add.
+                   * INK_LOCAL_ATTN_SCALE=f applies to all local layers;
+                   * INK_LOCAL_ATTN_SCALE_LAYER=N restricts to one layer. */
+                  if (layer_is_local(layer) && getenv("INK_LOCAL_ATTN_SCALE")) {
+                    const char *lsl = getenv("INK_LOCAL_ATTN_SCALE_LAYER");
+                    int layer_ok = !lsl || !lsl[0] || atoi(lsl) == layer;
+                    if (layer_ok) {
+                      float las = (float)atof(getenv("INK_LOCAL_ATTN_SCALE"));
+                      for (i = 0; i < INK_HIDDEN; i++)
+                        attn_h[i] *= las;
+                    }
+                  }
+#endif
                   for (i = 0; i < INK_HIDDEN; i++) {
                     float a = attn_h[i];
                     if (!ink_isfinitef(a))
@@ -2113,7 +2568,12 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
                     if (fresh && layer >= INK_CODA_BEGIN &&
                         getenv("INK_CODA_MATCH_NORM"))
                       x[i] = a * match;
-                    else
+                    else if (fresh && layer == 0 &&
+                             getenv("INK_L0_EMBED_MIX")) {
+                      /* Soft wipe↔keep: x = attn + α·embed (α=0≡wipe, α=1≡KEEP_RES). */
+                      float aemb = (float)atof(getenv("INK_L0_EMBED_MIX"));
+                      x[i] = a + aemb * inp_sa[i];
+                    } else
 #endif
                       x[i] = fresh ? a : (inp_sa[i] + a);
                   }
@@ -2221,8 +2681,33 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
 
     /* First layer of each block: push layer input into the depth bank
      * AFTER attention mix (matches llama.cpp inkling2 build_layer). */
-    if (block_start && n_bank < INK_ATTN_RES_BANK) {
-      memcpy(bank + (size_t)n_bank * INK_HIDDEN, inp_sa,
+    if (block_start && n_bank < INK_ATTN_RES_BANK
+#ifndef INK_FREESTANDING
+        && !(layer == 0 && getenv("INK_L0_NO_BANK_PUSH"))
+#endif
+    ) {
+      const float *bank_src = inp_sa;
+#ifndef INK_FREESTANDING
+      /* Ablations: what Strata might bank at L0 (flint/llama = inp_sa=embed).
+       * INK_L0_BANK_PUSH_ATTN → post-wipe attn (x)
+       * INK_L0_BANK_PUSH_SUM  → embed+attn
+       * INK_L0_BANK_PUSH_MIX=α → attn + α·embed */
+      if (layer == 0) {
+        if (getenv("INK_L0_BANK_PUSH_ATTN"))
+          bank_src = x;
+        else if (getenv("INK_L0_BANK_PUSH_SUM")) {
+          for (i = 0; i < INK_HIDDEN; i++)
+            tmp[i] = inp_sa[i] + x[i];
+          bank_src = tmp;
+        } else if (getenv("INK_L0_BANK_PUSH_MIX")) {
+          float aemb = (float)atof(getenv("INK_L0_BANK_PUSH_MIX"));
+          for (i = 0; i < INK_HIDDEN; i++)
+            tmp[i] = x[i] + aemb * inp_sa[i];
+          bank_src = tmp;
+        }
+      }
+#endif
+      memcpy(bank + (size_t)n_bank * INK_HIDDEN, bank_src,
              (size_t)INK_HIDDEN * sizeof(float));
       n_bank++;
       /* Snapshots for next-pass msg bank (llama/HF keep [v12] only). */
@@ -2241,10 +2726,27 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
     mq = (const float *)trunk_blob(pack, manifest_json, man_n, name, &n);
     if (mq && n >= (size_t)INK_HIDDEN * sizeof(float)) {
       int raw_mlp = 0;
+      const float *mlp_cur = x;
 #ifndef INK_FREESTANDING
       raw_mlp = getenv("INK_MIX_RAW") || getenv("INK_MIX_RAW_MLP") ? 1 : 0;
+      /* L0 wipe keeps stream x:=attn but MoE mix cur can see embed+attn.
+       * INK_L0_MOE_CUR_KEEP ≡ α=1 ; INK_L0_MOE_CUR_MIX=α soft. Stream unchanged.
+       * INK_L0_MOE_CUR_ATTN: opposite — MoE cur:=attn_h while stream may keep
+       * embed (KEEP_RES / EMBED_MIX). Tests MoE0 poison under stream-keep. */
+      if (layer == 0 && block_start && getenv("INK_L0_MOE_CUR_ATTN")) {
+        mlp_cur = attn_h;
+      } else if (layer == 0 && block_start &&
+                 (getenv("INK_L0_MOE_CUR_KEEP") ||
+                  getenv("INK_L0_MOE_CUR_MIX"))) {
+        float aemb = getenv("INK_L0_MOE_CUR_KEEP")
+                         ? 1.0f
+                         : (float)atof(getenv("INK_L0_MOE_CUR_MIX"));
+        for (i = 0; i < INK_HIDDEN; i++)
+          tmp[i] = x[i] + aemb * inp_sa[i];
+        mlp_cur = tmp;
+      }
 #endif
-      attn_res_mix_ex(bank, n_bank, x, mq, mix, sn_scratch, raw_mlp);
+      attn_res_mix_ex(bank, n_bank, mlp_cur, mq, mix, sn_scratch, raw_mlp);
     } else
       memcpy(mix, x, (size_t)INK_HIDDEN * sizeof(float));
     if (pass > 0 && layer >= INK_CORE_BEGIN && layer < INK_CORE_END &&
@@ -2312,12 +2814,34 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
     }
 
 #ifndef INK_FREESTANDING
-    if (getenv("INK_SKIP_MOE") ||
-        (getenv("INK_SKIP_MOE_CODA") && layer >= INK_CODA_BEGIN) ||
-        (getenv("INK_SKIP_MOE_LAYER") &&
-         atoi(getenv("INK_SKIP_MOE_LAYER")) == layer)) {
-      st->moe_layers_run++;
-    } else
+    {
+      int skip_moe = 0;
+      if (getenv("INK_SKIP_MOE") ||
+          (getenv("INK_SKIP_MOE_CODA") && layer >= INK_CODA_BEGIN) ||
+          (getenv("INK_SKIP_MOE_LOCAL") && layer_is_local(layer)) ||
+          (getenv("INK_SKIP_MOE_PRELUDE") && layer < 5) ||
+          (getenv("INK_SKIP_MOE_LAYER") &&
+           atoi(getenv("INK_SKIP_MOE_LAYER")) == layer))
+        skip_moe = 1;
+      else if (getenv("INK_SKIP_MOE_LAYERS")) {
+        const char *p = getenv("INK_SKIP_MOE_LAYERS");
+        while (*p) {
+          int v = 0;
+          while (*p == ' ' || *p == ',')
+            p++;
+          if (!*p)
+            break;
+          while (*p >= '0' && *p <= '9')
+            v = v * 10 + (*p++ - '0');
+          if (v == layer)
+            skip_moe = 1;
+        }
+      }
+      if (skip_moe) {
+        st->moe_layers_run++;
+        goto after_moe;
+      }
+    }
 #endif
     if (moe_layer_from_pack(pack, manifest_json, man_n, layer, xn, moe_y) == 0) {
       const float *mlp_sc;
@@ -2330,23 +2854,65 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
           && !getenv("INK_SKIP_MLP_SCONV")
 #endif
       ) {
+#ifndef INK_FREESTANDING
+        /* Soft mix on mlp_sconv: 0≡keep moe_y, 1≡full sconv.
+         * INK_MLP_SCONV_MIX=f ; optional INK_MLP_SCONV_MIX_LOCAL=1. */
+        if (getenv("INK_MLP_SCONV_MIX")) {
+          int only_local = getenv("INK_MLP_SCONV_MIX_LOCAL") != NULL;
+          if (!only_local || layer_is_local(layer)) {
+            float m = (float)atof(getenv("INK_MLP_SCONV_MIX"));
+            if (m <= 0.0f)
+              goto after_mlp_sconv; /* keep raw moe_y */
+            memcpy(tmp, moe_y, (size_t)INK_HIDDEN * sizeof(float));
+            hidden_sconv_res(mlp_sc, moe_y,
+                             post_sconv_slot(post_sconv, layer, pass, 1), xn, 1,
+                             layer);
+            if (m < 1.0f) {
+              for (i = 0; i < INK_HIDDEN; i++)
+                moe_y[i] = tmp[i] + m * (moe_y[i] - tmp[i]);
+            }
+            st->layers_with_sconv++;
+            goto after_mlp_sconv;
+          }
+        }
+#endif
         hidden_sconv_res(mlp_sc, moe_y,
-                         post_sconv_slot(post_sconv, layer, pass, 1), tmp);
+                         post_sconv_slot(post_sconv, layer, pass, 1), tmp, 1,
+                         layer);
         st->layers_with_sconv++;
+#ifndef INK_FREESTANDING
+      after_mlp_sconv:;
+#endif
       }
       {
         float moe_sc = 1.0f;
 #ifndef INK_FREESTANDING
         /* INK_MOE_SCALE is already applied once inside moe_layer_from_pack
-         * (MOE_SCALE_MUL); only INK_MOE_SCALE_LAYER=<L>,<f> scales here so
-         * INK_MOE_SCALE is not squared. */
+         * (MOE_SCALE_MUL); INK_MOE_SCALE_LAYER=L,f or CSV L,f:L2,f2… scales
+         * here so INK_MOE_SCALE is not squared. */
         {
           const char *ml = getenv("INK_MOE_SCALE_LAYER");
           if (ml && ml[0]) {
-            int tl = -1;
-            float tf = 1.0f;
-            if (sscanf(ml, "%d,%f", &tl, &tf) == 2 && tl == layer)
-              moe_sc = tf;
+            const char *p = ml;
+            while (*p) {
+              int tl = 0;
+              float tf = 1.0f;
+              while (*p == ' ' || *p == ':')
+                p++;
+              if (!*p)
+                break;
+              while (*p >= '0' && *p <= '9')
+                tl = tl * 10 + (*p++ - '0');
+              if (*p == ',')
+                p++;
+              tf = (float)atof(p);
+              while (*p && *p != ':')
+                p++;
+              if (tl == layer) {
+                moe_sc = tf;
+                break;
+              }
+            }
           }
         }
 #endif
@@ -2405,6 +2971,7 @@ int ink_forward_48_kv(const ink_pack *pack, const char *manifest_json,
       arena->used = mark0;
       return -11;
     }
+  after_moe:;
 #endif
 
     /* Next-pass msg bank: llama/HF skip prelude + first core block → [v12]

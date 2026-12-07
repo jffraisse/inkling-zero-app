@@ -23,12 +23,23 @@ PY
 recreate() {
   local minctx="$1"
   docker rm -f strata >/dev/null
+  # Prefill chunk must be 1 or MINCTX first-fire is overwritten by a 16-token
+  # visit-major dump (meta ends as L=16). Also precreate dump dir before start:
+  # clearing it after the engine is up yields empty dumps.
+  docker run --rm -v strata-data:/data alpine sh -c \
+    'rm -rf /data/state/ink_attn_raw; mkdir -p /data/state/ink_attn_raw; chmod 777 /data/state/ink_attn_raw'
+  local exact_args=()
+  if [ "${STRATA_INK_EXACT:-0}" = "1" ]; then
+    exact_args+=(-e STRATA_INK_EXACT=1)
+  fi
   docker run -d --name strata --restart unless-stopped --gpus all -p 8080:8080 \
     --ulimit memlock=-1:-1 --shm-size 2g --stop-timeout 120 \
     -v strata-data:/data \
     -e FAMILY=inkling-2-mini -e MODEL=SQ-15 -e API_KEY="$KEY" \
     -e CONTEXT=32k -e KV=fp8 -e VISION=off -e DRAFTING=off \
+    -e STRATA_SET="chunk=1" \
     -e STRATA_INK_NO_GRAPH=1 \
+    "${exact_args[@]}" \
     -e STRATA_INK_ATTN_PROBE=/data/state/ink_attn_probe.log \
     -e STRATA_INK_ATTN_PROBE_DUMP=/data/state/ink_attn_raw \
     -e STRATA_INK_ATTN_PROBE_DUMP_VISIT=5 \
@@ -36,11 +47,21 @@ recreate() {
     -e STRATA_INK_ATTN_PROBE_EVERY=1 \
     -e STRATA_INK_ATTN_PROBE_MAXREC=20000 \
     "$IMG" >/dev/null
-  for _ in $(seq 1 90); do
-    curl -sf -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/v1/models >/dev/null 2>&1 && return 0
+  # Wait until API up AND latest engine start has --chunk 1 + probe ON
+  # (ON is logged to docker.engine.log, not the JSON probe file).
+  for _ in $(seq 1 120); do
+    if curl -sf -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/v1/models >/dev/null 2>&1; then
+      if docker exec strata sh -c \
+          'tail -n 80 /data/state/strata/launch/docker.engine.log 2>/dev/null \
+           | grep -q "\-\-chunk 1" \
+           && tail -n 80 /data/state/strata/launch/docker.engine.log 2>/dev/null \
+           | grep -q "\[attn-probe\] ON"'; then
+        return 0
+      fi
+    fi
     sleep 5
   done
-  echo "strata not ready" >&2; return 1
+  echo "strata not ready (chunk=1 / probe ON)" >&2; return 1
 }
 
 for minctx in "$@"; do

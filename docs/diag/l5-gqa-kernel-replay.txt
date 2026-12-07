@@ -1,0 +1,29 @@
+=== L5p0 pos0 — GQA kernel replay vs Strata (2026-12-06) ===
+
+Setup: HF+spec FS dumps /tmp/fs_attn_L05_p0_* + /tmp/fs_attn_{y,gate}.f32
+       Strata /tmp/strata_v5_minctx1 (DUMP_VISIT=5 MINCTX=1)
+
+FS↔ST direct:
+  q=0.888  K=0.933  V=0.887  sink=0.982  gate_logits=0.839  y↔attn_out=0.799
+
+Python GQA (scale=1/√128, sink=extra logit, contiguous GQA) with STRATA q/K/V/sink:
+  y * σ(ST_gate) ↔ ST attn_out = 0.9967   (no rel)
+  + FS r@wrel[:,0]                         → 0.936  (FS rel hurts; r from wrong in_q)
+  mass64.f32 = TOKEN/content mass (=1-sink_mass); corr(replay_token, ST)=0.979
+
+⇒ Attention kernel (scores/GQA/sink/gate·y) matches Strata when inputs match.
+   Gap y=0.80 is inherited from imperfect q/K/V/gate (residual L0–4), not from
+   a divergent flash-attn / SWA score path at L5.
+
+SA* under HF+spec @n=12 (K/V vs strata_attn_v5):
+  base     K0/V0=0.933/0.887  K1/V1=0.849/0.716  K8/V8=0.734/0.628
+  SA0      0.684/0.578        0.680/0.539        0.797/0.713   (hurts pos0)
+  SA1      0.569/0.495        …                               (hurts)
+  SA3/SA4  mild ↓ pos0
+  SKIP_MOE 0.946/0.909        best pos0; drift pos1 remains
+  L0_KEEP_RES / SA0 = false-friends for tensor parity @pos0
+
+SKIP_REL @n=1: y↔ST 0.799→0.789 (no help).
+
+L0 dump Strata: still NO-GO (probe full-attn visits only).
+Next: residual content L0–4 vs flint/Strata hyp (pre-attn), not GQA kernel.

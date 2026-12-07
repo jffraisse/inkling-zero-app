@@ -272,13 +272,15 @@ static float ue4m3_half(uint8_t x) {
 
 static void dequant_nvfp4_block(const uint8_t *blk, float *out64) {
   /* SQ-15 SF4 on-disk: 36 B = 4×UE4M3 + 32 qs (ggml NVFP4 block).
-   * Per 16-group: lo[0:8] then hi[0:8]. */
+   * Default per 16-group: lo[0:8] then hi[0:8] (ggml).
+   * Strata host_eval::dequant_sf4_row uses lo,hi interleaved per byte. */
   int grp, j;
 #ifndef INK_FREESTANDING
-  /* Ablation flag once per block (was: getenv 32×/block). */
-  static int nibble_cached, nibble_hilo;
+  /* Ablation flags once per process (was: getenv 32×/block). */
+  static int nibble_cached, nibble_hilo, nibble_pair;
   if (!nibble_cached) {
     nibble_hilo = getenv("INK_SF4_NIBBLE_HILO") != NULL;
+    nibble_pair = getenv("INK_SF4_NIBBLE_PAIR") != NULL; /* Strata host order */
     nibble_cached = 1;
   }
 #endif
@@ -289,7 +291,13 @@ static void dequant_nvfp4_block(const uint8_t *blk, float *out64) {
     for (j = 0; j < 8; j++) {
       uint8_t b = qs[j];
 #ifndef INK_FREESTANDING
-      if (nibble_hilo) {
+      if (nibble_pair) {
+        /* Strata host: out[2j]=lo, out[2j+1]=hi (or swapped if HILO). */
+        float lo = (float)e2m1_doubled(nibble_hilo ? (b >> 4) : (b & 15));
+        float hi = (float)e2m1_doubled(nibble_hilo ? (b & 15) : (b >> 4));
+        dst[2 * j] = s * lo;
+        dst[2 * j + 1] = s * hi;
+      } else if (nibble_hilo) {
         dst[j] = s * (float)e2m1_doubled(b >> 4);
         dst[8 + j] = s * (float)e2m1_doubled(b & 15);
       } else
@@ -404,7 +412,22 @@ static float sf4_situ_act(float g, float u, float gate_cap, float up_cap) {
     }
     us = up_cap * t;
   }
+#ifndef INK_FREESTANDING
+  /* Ablation: sigmoid(softcap(g)) instead of sigmoid(raw g). */
+  {
+    static int situ_sig_cached, situ_sig_soft;
+    if (!situ_sig_cached) {
+      situ_sig_soft = getenv("INK_MOE_SITU_SIG_SOFT") != NULL;
+      situ_sig_cached = 1;
+    }
+    if (situ_sig_soft)
+      e = ink_expf(-gs);
+    else
+      e = ink_expf(-g);
+  }
+#else
   e = ink_expf(-g);
+#endif
   return gs * (1.0f / (1.0f + e)) * us;
 }
 
